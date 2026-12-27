@@ -1,0 +1,14 @@
+{
+  "name": "bingocard",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "routes": [
+    { "pattern": "robertroskam.com/bingo", "zone_name": "robertroskam.com" },
+    { "pattern": "robertroskam.com/bingo/*", "zone_name": "robertroskam.com" }
+  ],
+  "assets": {
+    "directory": "./dist/bingo",
+    "base_path": "/bingo",
+    "html_handling": "force-trailing-slash"
+  }
+}
