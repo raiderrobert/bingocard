@@ -5,6 +5,7 @@ Make a 5×5 bingo card in the browser, share it with a link, play it and save it
 - Type straight on the card. Drag squares to swap them, by mouse, pen or touch (press briefly first).
 - Keep spare ideas in a tray under the card. Add one at a time or paste a list, then drag them on or fill the empty squares.
 - Everything dragging does also works from the keyboard: Space picks up, the arrow keys move, Space drops and Escape cancels. The Move square button does the same with clicks.
+- Undo takes back the last change, from its message or with Ctrl+Z (Cmd+Z on a Mac).
 - Pick a color set or any three colors, any Google font, a BINGO header, and a free center with your own wording.
 - A share link holds the whole card, so it opens on any device. The person who opens it can mark it, or make a copy, without changing yours or losing their own cards.
 - Download a PNG as a square, an Instagram post, a story or a US Letter page.

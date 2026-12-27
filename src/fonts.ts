@@ -68,9 +68,13 @@ function stylesheet(font: CardFont): Promise<void> {
   });
 }
 
-const giveUp = () => new Promise<never>((_, reject) => {
-  setTimeout(() => reject(new Error("The font took too long")), PATIENCE);
-});
+/** Rejects when a font takes too long. */
+export function withinPatience<T>(work: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("The font took too long")), PATIENCE);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
 
 /**
  * Loads a font from Google along with the parts of it that `text` needs. Rejects if any of that fails.
@@ -85,7 +89,7 @@ export async function loadFont(font: CardFont, text: string): Promise<void> {
     if (faces.length === 0 || faces.some((face) => face.status === "error")) throw new Error("The font's files didn't load");
   };
   try {
-    await Promise.race([load(), giveUp()]);
+    await withinPatience(load());
   } catch (error) {
     document.head.querySelector(`link[data-font="${font.name}"]`)?.remove();
     throw error;

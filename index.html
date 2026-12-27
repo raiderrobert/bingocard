@@ -19,7 +19,10 @@
 
       <div class="bingo" id="bingo" data-mode="edit">
           <div class="bingo-main">
-              <p class="bingo-alert" id="bingo-alert" role="alert"></p>
+              <div class="bingo-warnings">
+                  <p class="bingo-alert" id="bingo-alert" role="alert"></p>
+                  <button type="button" class="bingo-link" id="bingo-keep" hidden>Keep this card</button>
+              </div>
               <section class="bingo-card" id="bingo-card">
                   <h2 class="bingo-title"><span id="bingo-card-title" dir="auto" data-placeholder="Untitled card"></span></h2>
                   <p class="sr-only" id="bingo-keys"></p>
@@ -123,6 +126,7 @@
           <div class="bingo-status" id="bingo-status">
               <p role="status" id="bingo-status-text"></p>
               <button type="button" class="bingo-link" id="bingo-undo" hidden>Undo</button>
+              <button type="button" class="bingo-dismiss" id="bingo-dismiss" aria-label="Dismiss" hidden><span aria-hidden="true">×</span></button>
           </div>
       </div>
 
@@ -132,12 +136,12 @@
           <h3 class="bingo-label" id="bingo-claude-label">Claude Code</h3>
           <div class="bingo-command">
               <code id="bingo-claude">claude mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP</code>
-              <button type="button" class="button button-outline" data-copy="bingo-claude" aria-describedby="bingo-claude-label">Copy</button>
+              <button type="button" class="button button-outline" data-copy="bingo-claude" aria-label="Copy Claude Code command">Copy</button>
           </div>
           <h3 class="bingo-label" id="bingo-codex-label">Codex</h3>
           <div class="bingo-command">
               <code id="bingo-codex">codex mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP</code>
-              <button type="button" class="button button-outline" data-copy="bingo-codex" aria-describedby="bingo-codex-label">Copy</button>
+              <button type="button" class="button button-outline" data-copy="bingo-codex" aria-label="Copy Codex command">Copy</button>
           </div>
           <p>Start a new session and ask: <q>Open https://robertroskam.com/bingo/ and use the page's tool to make a bingo card about office life.</q></p>
           <p>It opens its own Chrome window. The card is saved there, so share or download it from that window. Your assistant can see what's in that window.</p>

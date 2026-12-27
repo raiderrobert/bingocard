@@ -18,6 +18,22 @@ import { registerTool } from "./webmcp";
 
 type Mode = "edit" | "play";
 
+const GONE = "This card was deleted in another tab.";
+
+/** The last change to the card, and how to take it back. */
+interface Change {
+  message: string;
+  takeBack(): void;
+  /** Deleting a card can still be taken back after opening another one. */
+  deletion: boolean;
+  /** The message stays until it is dismissed or something else changes. */
+  pinned: boolean;
+}
+
+/** How long messages stay, with and without an Undo. */
+const UNDO_TIME = 6000;
+const PLAIN_TIME = 8000;
+
 const OWN_FONT = "Source Serif and Newsreader";
 
 const PARTS: readonly { part: ColorPart; name: string }[] = [
@@ -75,6 +91,7 @@ export function mountBingo(): void {
   const dialog = get<HTMLDialogElement>("dialog");
   const modeButtons = [...root.querySelectorAll<HTMLButtonElement>("[data-set-mode]")];
   const undoButton = get<HTMLButtonElement>("undo");
+  const dismiss = get<HTMLButtonElement>("dismiss");
 
   const letters = [..."BINGO"].map((letter) => {
     const made = element("span", "bingo-letter", letter);
@@ -116,27 +133,125 @@ export function mountBingo(): void {
   let shownFont: CardFont | null = null;
   /** Settles when the wanted font is on screen or has failed. */
   let fontReady: Promise<void> = Promise.resolve();
-  let undo: (() => void) | null = null;
+  /** Null once anything newer has happened, so an old undo never overwrites newer work. */
+  let last: Change | null = null;
   let statusTimer = 0;
+  let statusTime = 0;
+  /** Whether a mouse or pen is over the message. A finger leaves nothing behind. */
+  let hovering = false;
+  /** Where the focus was before it went into the message. */
+  let focusedBefore: HTMLElement | null = null;
+  /** What the text being typed over said at the start. */
+  let squareBefore: string | null = null;
+  let titleBefore: string | null = null;
   /** The last change on screen could not be stored. */
   let unsaved = false;
+  /** This browser has held the card on screen. */
+  let stored = false;
+  /** Another tab deleted the card on screen. Only the person here can bring it back. */
+  let gone = false;
 
 
-  function say(message: string, undoAction: (() => void) | null = null): void {
-    clearTimeout(statusTimer);
-    statusText.textContent = message;
-    status.toggleAttribute("data-open", message !== "");
-    undo = undoAction;
-    undoButton.hidden = !undoAction;
-    if (message && !undoAction) statusTimer = window.setTimeout(() => say(""), 8000);
+  /** Shows a message, or puts the current one away. A pinned one comes back after a shorter one. */
+  function say(message: string): void {
+    if (message) showMessage(message, false, PLAIN_TIME);
+    else if (last?.pinned) showMessage(last.message, true, 0);
+    else closeMessage();
   }
 
+  function showMessage(message: string, withUndo: boolean, time: number): void {
+    if (statusText.textContent !== message) statusText.textContent = message;
+    undoButton.hidden = !withUndo;
+    dismiss.hidden = false;
+    status.toggleAttribute("data-open", true);
+    statusTime = time;
+    placeMessage();
+    startTimer();
+  }
+
+  function closeMessage(): void {
+    clearTimeout(statusTimer);
+    const focused = status.contains(document.activeElement);
+    statusText.textContent = "";
+    undoButton.hidden = true;
+    dismiss.hidden = true;
+    status.toggleAttribute("data-open", false);
+    hovering = false;
+    if (!focused) return;
+    focusedBefore?.focus({ preventScroll: true });
+    if (document.activeElement !== focusedBefore) squares[active].square.focus({ preventScroll: true });
+  }
+
+  /** Runs only while nobody is pointing at the message or focused in it. */
+  function startTimer(): void {
+    clearTimeout(statusTimer);
+    if (!statusTime || hovering || status.contains(document.activeElement)) return;
+    statusTimer = window.setTimeout(() => say(""), statusTime);
+  }
+
+  /**
+   * On narrow screens the message sits at the bottom of what the keyboard leaves visible,
+   * or at the top when the text being typed is nearer the bottom.
+   */
+  function placeMessage(): void {
+    if (!status.hasAttribute("data-open")) return;
+    const typing = editing !== null ? squares[editing].square : document.activeElement === cardTitle ? cardTitle : null;
+    const view = window.visualViewport;
+    const top = view?.offsetTop ?? 0;
+    const bottom = top + (view?.height ?? innerHeight);
+    const box = typing?.getBoundingClientRect();
+    status.toggleAttribute("data-top", box !== undefined && box.top - top > bottom - box.bottom);
+    status.style.setProperty("--view-top", `${top}px`);
+    status.style.setProperty("--view-bottom", `${Math.max(0, document.documentElement.clientHeight - bottom)}px`);
+  }
+
+  /** Remembers how to take back the change just made. Without a message, only the keyboard shortcut offers it. */
+  function offerUndo(message: string, takeBack: () => void, deletion = false): void {
+    last = { message, takeBack, deletion, pinned: deletion };
+    if (message) showMessage(message, true, deletion ? 0 : UNDO_TIME);
+  }
+
+  function takeBackLast(): void {
+    if (!last) return;
+    const { takeBack } = last;
+    last = null;
+    takeBack();
+    say("Undone.");
+  }
+
+  /** Shows a warning, or clears it. A deleted card's warning stays until that is settled. */
   function warn(message: string): void {
-    alertText.textContent = message;
+    const text = message || (gone ? GONE : "");
+    if (alertText.textContent !== text) alertText.textContent = text;
+    get("keep").hidden = !gone;
+  }
+
+  /** Warns that the card on screen can't be replaced, and why. */
+  function warnBlocked(message: string): void {
+    warn(gone ? `${GONE} Keep it or delete it here first.` : message);
+  }
+
+  /** Checks storage itself, because a page that was asleep may have missed the event. */
+  function noticeGone(): boolean {
+    if (gone || shared !== null || !stored || !storage.missing(id)) return gone;
+    gone = true;
+    setUnsaved(true);
+    warn("");
+    return true;
+  }
+
+  /** The card is back in storage as it is on screen, so the two tabs are in step again. */
+  function noticeReturned(): void {
+    if (!gone || !storage.holds(id, state)) return;
+    gone = false;
+    setUnsaved(false);
+    warn("");
   }
 
   function save(updated = Date.now()): void {
+    if (noticeGone()) return;
     const saved = shared ? storage.saveSharedMarks(shared, state.marks) : storage.save(id, state, updated);
+    if (saved && !shared) stored = true;
     setUnsaved(!saved);
     if (!saved) {
       warn(shared
@@ -161,7 +276,11 @@ export function mountBingo(): void {
 
   /** Every way of replacing the card on screen must check this first, or an unsaved card is gone. */
   function isKept(): boolean {
-    return hasNothingToLose() || storage.holds(id, state) || storage.save(id, state) || storage.holds(id, state);
+    return hasNothingToLose() || (!noticeGone() && isStored());
+  }
+
+  function isStored(): boolean {
+    return storage.holds(id, state) || storage.save(id, state) || storage.holds(id, state);
   }
 
   const showSaved = savedCards(get("saved"), openSaved);
@@ -315,7 +434,8 @@ export function mountBingo(): void {
 
   function drawTitle(): void {
     const editable = mode === "edit" && shared === null;
-    showText(cardTitle, state.card.title, TITLE_LIMIT);
+    showText(cardTitle, state.card.title || (editable ? "" : "Untitled card"), TITLE_LIMIT);
+    cardTitle.toggleAttribute("data-untitled", !editable && !state.card.title);
     if (editable !== cardTitle.isContentEditable) setEditable(cardTitle, editable);
     if (editable) {
       cardTitle.setAttribute("role", "textbox");
@@ -342,7 +462,8 @@ export function mountBingo(): void {
   /** The line under the card says what to do next. */
   function drawHint(): void {
     const own = shared === null;
-    const text = carrying
+    const empty = carrying?.from === "square" && !pieceText(carrying);
+    const text = empty ? "Moving an empty square. Choose a square to swap it with." : carrying
       ? `Moving “${pieceText(carrying)}”. Choose a square to put it on${carrying.from === "square" ? ", or put it in your ideas" : ""}.`
       : mode === "play" || !own ? (own ? "Select a square to mark it. Select it again to clear it." : "")
         : coarse.matches ? "Tap a square to type. Press and hold to drag it."
@@ -392,6 +513,7 @@ export function mountBingo(): void {
   /** Any change settles the last message: an old Undo must not overwrite newer work. */
   function changed(): void {
     beforeColor = null;
+    last = null;
     say("");
     warn("");
     linkField.hidden = true;
@@ -416,7 +538,7 @@ export function mountBingo(): void {
   function commit(next: BingoState, message: string): void {
     const before = state;
     replaceState(next);
-    say(message, () => replaceState(before));
+    offerUndo(message, () => replaceState(before));
   }
 
   function select(index: number): void {
@@ -434,9 +556,11 @@ export function mountBingo(): void {
   }
 
   function toggleMark(index: number): void {
+    const before = structuredClone(state);
     state.marks[index] = !state.marks[index];
     select(index);
     changed();
+    offerUndo("", () => replaceState(before));
     get("marks").hidden = !hasOwnMarks(state);
   }
 
@@ -450,7 +574,22 @@ export function mountBingo(): void {
     text.setAttribute("role", "textbox");
     text.setAttribute("aria-label", place(index));
     select(index);
+    squareBefore = squareText(state.card, index);
     focusText(text, point);
+    placeMessage();
+  }
+
+  function setText(card: BingoState["card"], index: number, text: string): void {
+    if (card.free && index === CENTER) card.freeText = text;
+    else card.squares[index] = text;
+  }
+
+  /** Makes what was typed one change, unless something newer already happened. */
+  function offerTyping(restore: (card: BingoState["card"]) => void): void {
+    if (last) return;
+    const before = structuredClone(state);
+    restore(before.card);
+    offerUndo("", () => replaceState(before));
   }
 
   function stopTyping(): void {
@@ -465,6 +604,9 @@ export function mountBingo(): void {
     if (text.textContent !== value) text.textContent = value;
     drawSquare(index);
     fitSquare(index);
+    const from = squareBefore;
+    squareBefore = null;
+    if (from !== null && from !== value) offerTyping((card) => setText(card, index, from));
   }
 
   /** Enter skips the free center, which already has its text. */
@@ -485,14 +627,24 @@ export function mountBingo(): void {
     escape: () => cardTitle.blur(),
   });
   cardTitle.enterKeyHint = "next";
+  cardTitle.addEventListener("focus", () => {
+    titleBefore = state.card.title;
+    placeMessage();
+  });
+  cardTitle.addEventListener("blur", () => {
+    const from = titleBefore;
+    titleBefore = null;
+    if (from !== null && from !== state.card.title) offerTyping((card) => {
+      card.title = from;
+    });
+  });
 
   squares.forEach(({ text }, index) => {
     makePlainText(text, {
       limit: SQUARE_LIMIT,
       changed(value) {
         if (editing !== index) return;
-        if (state.card.free && index === CENTER) state.card.freeText = value;
-        else state.card.squares[index] = value;
+        setText(state.card, index, value);
         fitSquare(index);
         changed();
       },
@@ -590,7 +742,7 @@ export function mountBingo(): void {
 
   function neighbor(index: number, key: string): Target | null {
     const column = index % SIZE;
-    if (key === "ArrowDown" && index >= SQUARES - SIZE && carrying?.from === "square") return "tray";
+    if (key === "ArrowDown" && index >= SQUARES - SIZE && carrying?.from === "square" && pieceText(carrying)) return "tray";
     return {
       ArrowLeft: column > 0 ? index - 1 : index,
       ArrowRight: column < SIZE - 1 ? index + 1 : index,
@@ -627,7 +779,7 @@ export function mountBingo(): void {
     event.preventDefault();
   });
   tray.addEventListener("click", (event) => {
-    if (carrying?.from === "square" && !(event.target as Element).closest(".bingo-add, #bingo-fill")) {
+    if (carrying?.from === "square" && pieceText(carrying) && !(event.target as Element).closest(".bingo-add, #bingo-fill")) {
       putDownCarried("tray");
       return;
     }
@@ -680,7 +832,7 @@ export function mountBingo(): void {
     target(under, piece) {
       const index = squareAt(under);
       if (index !== null) return isMovable(state, index) && !(piece.from === "square" && piece.index === index) ? squares[index].square : null;
-      return piece.from === "square" && tray.contains(under) ? tray : null;
+      return piece.from === "square" && pieceText(piece) && tray.contains(under) ? tray : null;
     },
     lifted: stopTyping,
     dropped: (piece, target) => putDown(piece, target === tray ? "tray" : Number(target.dataset.square)),
@@ -696,10 +848,7 @@ export function mountBingo(): void {
     try {
       const ideas = parseList(source, Math.max(0, IDEAS_LIMIT - state.ideas.length));
       const next = addIdeas(state, ideas);
-      if (ideas.length === 1) {
-        replaceState(next);
-        say("Added to your ideas.");
-      } else commit(next, `Added ${ideas.length} ideas.`);
+      commit(next, ideas.length === 1 ? "Added to your ideas." : `Added ${ideas.length} ideas.`);
       showAddError("");
       return true;
     } catch (error) {
@@ -749,7 +898,7 @@ export function mountBingo(): void {
     const before = beforeColor ?? state;
     replaceState(setCard({ colors }));
     beforeColor = before;
-    say("Colors changed.", () => replaceState(before));
+    offerUndo("Colors changed.", () => replaceState(before));
   }
 
   get("sets").append(...COLOR_SETS.map(({ name, colors }) => {
@@ -784,8 +933,8 @@ export function mountBingo(): void {
     return label;
   }));
 
-  get("header").addEventListener("click", () => replaceState(setCard({ header: !state.card.header })));
-  get("free").addEventListener("click", () => replaceState(setFree(state, !state.card.free)));
+  get("header").addEventListener("click", () => commit(setCard({ header: !state.card.header }), ""));
+  get("free").addEventListener("click", () => commit(setFree(state, !state.card.free), ""));
   get("shuffle").addEventListener("click", () => commit(shuffle(state), "Shuffled."));
 
   get("clear-marks").addEventListener("click", () => {
@@ -794,9 +943,48 @@ export function mountBingo(): void {
   });
 
   undoButton.addEventListener("click", () => {
-    undo?.();
-    if (!statusText.textContent) say("Undone.");
+    takeBackLast();
     squares[active].square.focus({ preventScroll: true });
+  });
+  dismiss.addEventListener("click", () => {
+    if (last && !undoButton.hidden) last.pinned = false;
+    say("");
+  });
+  status.addEventListener("pointerenter", (event) => {
+    if (event.pointerType === "touch") return;
+    hovering = true;
+    startTimer();
+  });
+  status.addEventListener("pointerleave", () => {
+    hovering = false;
+    startTimer();
+  });
+  status.addEventListener("focusin", (event) => {
+    const from = event.relatedTarget;
+    if (from instanceof HTMLElement && !status.contains(from)) focusedBefore = from;
+    startTimer();
+  });
+  status.addEventListener("focusout", (event) => {
+    if (event.relatedTarget instanceof Node && status.contains(event.relatedTarget)) return;
+    window.setTimeout(startTimer);
+  });
+  for (const target of [window, window.visualViewport]) {
+    target?.addEventListener("scroll", placeMessage);
+    target?.addEventListener("resize", placeMessage);
+  }
+
+  const takesText = (target: EventTarget | null) => target instanceof HTMLElement
+    && (target.isContentEditable || target.matches("textarea, input:not([type=color], [type=checkbox])"));
+
+  /** Text fields keep the browser's own undo. Elsewhere it would quietly reach back into text typed earlier. */
+  document.addEventListener("keydown", (event) => {
+    if (event.key.toLowerCase() !== "z" || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
+    if (dialog.open || takesText(event.target)) return;
+    event.preventDefault();
+    if (event.repeat || !last) return;
+    const focused = document.activeElement;
+    takeBackLast();
+    if (focused !== document.body && document.activeElement === document.body) squares[active].square.focus({ preventScroll: true });
   });
 
   get("share").addEventListener("click", async () => {
@@ -818,23 +1006,30 @@ export function mountBingo(): void {
   link.addEventListener("focus", () => link.select());
 
   const download = get<HTMLButtonElement>("download");
+  let drawing = false;
   download.addEventListener("click", async () => {
+    if (drawing) return;
+    drawing = true;
     warn("");
     download.setAttribute("aria-disabled", "true");
     try {
       const { cardImage } = await import("./image");
       await fontReady;
       const size = IMAGE_SIZES.find((entry) => entry.id === imageSize.value) ?? IMAGE_SIZES[0];
-      const url = URL.createObjectURL(await cardImage(state, size, shownFont));
+      const { blob, fellBack } = await cardImage(state, size, shownFont);
+      const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
       anchor.download = imageName(state.card.title);
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      say("Image ready. Look in your downloads.");
+      say(fellBack
+        ? "Image ready, in the site's font because the card's font didn't finish loading."
+        : "Image ready. Look in your downloads.");
     } catch {
       warn("The image couldn't be made. Try again, or take a screenshot of the card.");
     } finally {
+      drawing = false;
       download.removeAttribute("aria-disabled");
     }
   });
@@ -845,6 +1040,11 @@ export function mountBingo(): void {
     shared = null;
     id = next;
     state = nextState;
+    stored = !storage.missing(id);
+    if (gone) {
+      gone = false;
+      warn("");
+    }
     setUnsaved(false);
     if (isBlank(state)) mode = "edit";
     includeMarks.checked = false;
@@ -858,6 +1058,8 @@ export function mountBingo(): void {
     stopTyping();
     fonts.close();
     beforeColor = null;
+    titleBefore = null;
+    if (!last?.deletion) last = null;
     active = 0;
     activeIdea = 0;
     root!.removeAttribute("data-chosen");
@@ -875,7 +1077,7 @@ export function mountBingo(): void {
     say("");
     warn("");
     if (!isKept()) {
-      warn("This browser can't save this card, so switching would lose it. Copy a share link first, then reload the page.");
+      warnBlocked("This browser can't save this card, so switching would lose it. Copy a share link first, then reload the page.");
       return;
     }
     const card = storage.load(chosen);
@@ -891,7 +1093,7 @@ export function mountBingo(): void {
     say("");
     warn("");
     if (!isKept()) {
-      warn("This browser can't save cards, so a new one would replace this card. Copy a share link first, then reload the page.");
+      warnBlocked("This browser can't save cards, so a new one would replace this card. Copy a share link first, then reload the page.");
       return;
     }
     mode = "edit";
@@ -903,7 +1105,7 @@ export function mountBingo(): void {
     say("");
     warn("");
     if (!isKept()) {
-      warn("This browser can't save cards, so there is no room for a copy.");
+      warnBlocked("This browser can't save cards, so there is no room for a copy.");
       return;
     }
     const copy = structuredClone(state);
@@ -926,13 +1128,13 @@ export function mountBingo(): void {
     warn("");
     openCurrent();
     if (!removed.blank) {
-      say(`Deleted “${removed.state.card.title || "Untitled card"}”.`, () => {
+      offerUndo(`Deleted “${removed.state.card.title || "Untitled card"}”.`, () => {
+        if (shared !== null) history.pushState(null, "", home);
         mode = removed.mode;
         open(removed.id, removed.state);
-        say("");
         save(removed.updated);
         drawSaved();
-      });
+      }, true);
     }
     if (mode === "edit") focusText(cardTitle);
     else squares[active].square.focus({ preventScroll: true });
@@ -958,7 +1160,9 @@ export function mountBingo(): void {
     const nextId = newId();
     const nothingToLose = hasNothingToLose();
     if (!isKept()) {
-      throw new BingoError("Nothing was changed. This browser can't save cards, so a new one would replace the card on screen.");
+      throw new BingoError(gone
+        ? "Nothing was changed. The card on screen was deleted in another tab, and the person hasn't chosen whether to keep it."
+        : "Nothing was changed. This browser can't save cards, so a new one would replace the card on screen.");
     }
     const saved = storage.save(nextId, next);
     if (!saved && !nothingToLose) {
@@ -970,6 +1174,7 @@ export function mountBingo(): void {
     warn(saved ? "" : "This browser isn't saving your card. Copy a share link before you leave.");
     open(nextId, next);
     setUnsaved(!saved);
+    drawSaved();
     say("An assistant filled in this card. Nothing has been shared.");
     return saved;
   })).then((remove) => {
@@ -980,7 +1185,10 @@ export function mountBingo(): void {
 
   /** Follows a change saved in another tab, unless this tab has something it couldn't store. */
   window.addEventListener("storage", (event) => {
-    if (!shared && storage.isCardKey(event.key)) drawSaved();
+    if (!shared && storage.isCardKey(event.key)) {
+      if (noticeGone()) noticeReturned();
+      drawSaved();
+    }
     if (unsaved) return;
     if (shared) {
       const marks = storage.isSharedKey(event.key) ? storage.sharedMarks(shared) : null;
@@ -991,11 +1199,25 @@ export function mountBingo(): void {
       if (!card) return;
       stopDragging();
       stopMoving();
-      beforeColor = null;
+      beforeColor = squareBefore = titleBefore = null;
       state = card.state;
     }
-    if (undo) say("");
+    if (last && !last.deletion) {
+      last = null;
+      say("");
+    }
     draw();
+  });
+
+  /** If the card came back changed meanwhile, this one is kept beside it. */
+  get("keep").addEventListener("click", () => {
+    if (!storage.missing(id)) id = newId();
+    gone = stored = false;
+    warn("");
+    save();
+    drawSaved();
+    if (!unsaved) say("Kept.");
+    squares[active].square.focus({ preventScroll: true });
   });
 
   get("mcp").addEventListener("click", () => {
@@ -1050,10 +1272,12 @@ export function mountBingo(): void {
     }
     if (own && !isKept()) {
       history.replaceState(null, "", home);
-      warn("This browser can't save your card, so opening the shared one here would lose it. Open that link in a new tab.");
+      warnBlocked("This browser can't save your card, so opening the shared one here would lose it. Open that link in a new tab.");
       return;
     }
     settle();
+    gone = false;
+    warn("");
     setUnsaved(false);
     shared = location.hash;
     state = { ...card, marks: storage.sharedMarks(shared) ?? card.marks };

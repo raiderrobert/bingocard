@@ -319,6 +319,10 @@ h1 {
 
 #bingo-card-title:empty::before {
     content: attr(data-placeholder);
+}
+
+#bingo-card-title:empty::before,
+#bingo-card-title[data-untitled] {
     color: var(--card-muted);
     font-weight: min(500, var(--card-weight, 500));
 }
@@ -849,7 +853,14 @@ h1 {
     font-weight: 600;
 }
 
-.bingo .bingo-alert:not(:empty) {
+.bingo-warnings {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 1.25rem;
+}
+
+.bingo-warnings:has(.bingo-alert:not(:empty)) {
     margin-bottom: 1.75rem;
 }
 
@@ -919,26 +930,50 @@ h1 {
 }
 
 .bingo-status {
-    position: sticky;
-    bottom: 0.75rem;
+    position: fixed;
+    top: 0.75rem;
+    right: max(var(--gutter), (100% - 1120px) / 2);
     z-index: 5;
-    grid-column: 1 / -1;
-    justify-self: center;
     display: flex;
     align-items: center;
-    gap: 0 1.25rem;
-    max-width: 100%;
+    gap: 0 1rem;
+    width: max-content;
+    max-width: 300px;
 }
 
 .bingo-status[data-open] {
-    padding: 0.25rem 1.125rem;
+    padding: 0.25rem 0.25rem 0.25rem 1.125rem;
     border: 1px solid var(--ink);
     background-color: var(--paper);
     box-shadow: 3px 3px 0 var(--ink);
 }
 
+.bingo-status p {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
 .bingo-status[data-open] p {
     padding-block: 0.5rem;
+}
+
+.bingo-dismiss {
+    flex: none;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    border: 0;
+    color: var(--ink);
+    background: none;
+    font-size: 1.5rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.bingo-dismiss:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: -4px;
 }
 
 .bingo-dialog {
@@ -996,8 +1031,19 @@ h1 {
 @media (max-width: 860px) {
     .bingo {
         grid-template-columns: minmax(0, 660px);
-            gap: 1.75rem 0;
+        gap: 1.75rem 0;
         justify-content: center;
+    }
+
+    .bingo-status {
+        inset: auto auto calc(var(--view-bottom, 0px) + 0.75rem) 50%;
+        max-width: calc(100% - 1.5rem);
+        translate: -50% 0;
+    }
+
+    .bingo-status[data-top] {
+        top: calc(var(--view-top, 0px) + 0.75rem);
+        bottom: auto;
     }
 }
 

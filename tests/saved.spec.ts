@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
-import { addList, cardTitle, ideas, openBingo, play, savedCard, savedTitles, shown, square, titleField } from "./helpers";
+import { addList, cardTitle, ideas, openBingo, play, restPointer, savedCard, savedTitles, shown, square, titleField } from "./helpers";
 
 /** Written by the first live version, before cards had colors, fonts, headers or ideas. */
 const live = JSON.parse(await readFile(new URL("./fixtures/live-format.json", import.meta.url), "utf8")) as {
@@ -18,6 +18,7 @@ test("cards saved by the first version open unchanged, and aren't rewritten by l
   expect(await shown(page)).toEqual(Array.from({ length: 25 }, (_, index) => (index === 12 ? "Tea break" : saved(index))));
   const marked = () => page.locator(".bingo-square[data-marked]").evaluateAll((squares) => squares.map((element) => Number((element as HTMLElement).dataset.square)));
   expect(await marked()).toEqual([0, 7, 12, 24]);
+  await restPointer(page);
   await expect(square(page, 1)).toHaveCSS("background-color", "rgb(46, 91, 76)");
   await expect(square(page, 2)).toHaveCSS("background-color", "rgb(251, 248, 242)");
   await expect(square(page, 2)).toHaveCSS("color", "rgb(30, 27, 23)");
@@ -39,6 +40,7 @@ test("links made by the first version still open with their marks", async ({ pag
   for (const [number, pressed] of [[1, "true"], [2, "false"], [8, "true"], [13, "true"], [25, "true"]] as const) {
     await expect(square(page, number)).toHaveAttribute("aria-pressed", pressed);
   }
+  await restPointer(page);
   await expect(square(page, 2)).toHaveCSS("background-color", "rgb(251, 248, 242)");
 });
 
@@ -51,6 +53,7 @@ test("the list shows each card with its date, newest first, and keeps everything
   await page.getByRole("button", { name: "BINGO header" }).click();
   await page.getByRole("button", { name: "New card" }).click();
   await expect(ideas(page)).toHaveCount(0);
+  await restPointer(page);
   await expect(square(page, 1)).toHaveCSS("background-color", "rgb(251, 248, 242)");
   await titleField(page).fill("Second");
   await expect(savedTitles(page)).toHaveText(["Second", "First"]);
@@ -62,6 +65,7 @@ test("the list shows each card with its date, newest first, and keeps everything
   await savedCard(page, "First").click();
   await expect(ideas(page)).toHaveText(["Kept idea"]);
   await expect(page.locator(".bingo-letter").first()).toBeVisible();
+  await restPointer(page);
   await expect(square(page, 1)).toHaveCSS("background-color", "rgb(243, 234, 236)");
   await expect(savedTitles(page)).toHaveText(["Second", "First"]);
 

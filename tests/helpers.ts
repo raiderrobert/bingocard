@@ -33,6 +33,12 @@ export const savedTitles = (page: Page) => page.locator(".bingo-saved-title");
 export const play = (page: Page) => page.getByRole("button", { name: "Play", exact: true }).click();
 export const edit = (page: Page) => page.getByRole("button", { name: "Edit", exact: true }).click();
 
+/**
+ * Moves the pointer off the card. Clicking can scroll the page and leave a square under a still pointer,
+ * which then shows its hover color.
+ */
+export const restPointer = (page: Page) => page.mouse.move(0, 0);
+
 export async function typeIn(page: Page, number: number, text: string): Promise<void> {
   await square(page, number).click();
   await squareField(page).fill(text);
@@ -79,11 +85,13 @@ export interface FontStub {
   styles: { url: string; referrer: string | undefined }[];
   files: { url: string; referrer: string | undefined }[];
   failing: "styles" | "files" | null;
+  /** While set, font files wait for this before they are answered. */
+  held: Promise<void> | null;
 }
 
 /** Stands in for Google's font servers. Each family has a Latin file and one for Han characters. Call it after openBingo or guard. */
 export async function stubFonts(context: BrowserContext): Promise<FontStub> {
-  const stub: FontStub = { styles: [], files: [], failing: null };
+  const stub: FontStub = { styles: [], files: [], failing: null, held: null };
   const file = await readFile(new URL("../src/fonts/newsreader-headline-latin-normal.woff2", import.meta.url));
   await context.route("https://fonts.googleapis.com/**", (route) => {
     const url = new URL(route.request().url());
@@ -94,8 +102,9 @@ export async function stubFonts(context: BrowserContext): Promise<FontStub> {
     const face = (name: string, range: string) => `@font-face{font-family:"${family}";font-weight:${weight};font-display:swap;src:url(https://fonts.gstatic.com/s/${encodeURIComponent(family)}/${name}.woff2) format("woff2");unicode-range:${range}}`;
     return route.fulfill({ contentType: "text/css", body: face("latin", "U+0000-00FF") + face("han", "U+4E00-9FFF") });
   });
-  await context.route("https://fonts.gstatic.com/**", (route) => {
+  await context.route("https://fonts.gstatic.com/**", async (route) => {
     stub.files.push({ url: route.request().url(), referrer: route.request().headers().referer });
+    await stub.held;
     if (stub.failing === "files") return route.abort();
     return route.fulfill({ contentType: "font/woff2", headers: { "access-control-allow-origin": "*" }, body: file });
   });

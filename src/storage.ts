@@ -64,6 +64,15 @@ export class BingoStorage {
     }
   }
 
+  /** Whether a card is gone. Storage that can't be read says nothing either way. */
+  missing(id: string): boolean {
+    try {
+      return this.storage?.getItem(CARD + id) === null;
+    } catch {
+      return false;
+    }
+  }
+
   /** Whether the stored copy of a card matches the given one. */
   holds(id: string, state: BingoState): boolean {
     const saved = this.load(id);

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { cardTitle, fillCard, guard, openBingo, play, shown, square, status, stubClipboard, stubFonts, titleField, typeIn, words } from "./helpers";
+import { cardTitle, fillCard, guard, openBingo, play, restPointer, shown, square, status, stubClipboard, stubFonts, titleField, typeIn, words } from "./helpers";
 import { readImage } from "./read-image";
 
 const combo = (page: Page) => page.getByRole("combobox", { name: "Font" });
@@ -56,7 +56,7 @@ test("color sets apply at once, can be undone and travel with the link and image
   await expect(page.locator(".bingo-set")).toHaveCount(8);
   await expect(page.getByRole("button", { name: "Paper and green" })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Forest" }).click();
-  await page.mouse.move(0, 0);
+  await restPointer(page);
   expect(await background()).toBe("rgb(31, 58, 49)");
   await page.getByRole("button", { name: "Undo" }).click();
   expect(await background()).toBe("rgb(251, 248, 242)");
@@ -92,10 +92,12 @@ test("any color can be picked, one Undo takes back a whole run, and hard pairs g
     input.dispatchEvent(new Event("change", { bubbles: true }));
   }, colors);
   await pick("Marked squares", ["#ffff00", "#ffee00", "#ffe100"]);
+  await restPointer(page);
   await expect(square(page, 13)).toHaveCSS("background-color", "rgb(255, 225, 0)");
   await expect(square(page, 13)).toHaveCSS("color", "rgb(30, 27, 23)");
   await expect(page.locator("#bingo-color-warning")).toBeEmpty();
   await page.getByRole("button", { name: "Undo" }).click();
+  await restPointer(page);
   await expect(square(page, 13)).toHaveCSS("background-color", "rgb(46, 91, 76)");
   await pick("Text and lines", ["#cfc6b5"]);
   await expect(page.locator("#bingo-color-warning")).toContainText("hard to read");
@@ -242,10 +244,10 @@ test("the MCP instructions open, copy and close", async ({ page }) => {
   await opener.click();
   const dialog = page.getByRole("dialog", { name: "Let your AI assistant fill in a card" });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: "Copy" }).first().click();
+  await dialog.getByRole("button", { name: "Copy Claude Code command", exact: true }).click();
   expect(await copied()).toBe("claude mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP");
   await expect(dialog.getByRole("status")).toHaveText("Copied.");
-  await dialog.getByRole("button", { name: "Copy" }).nth(1).click();
+  await dialog.getByRole("button", { name: "Copy Codex command", exact: true }).click();
   expect(await copied()).toMatch(/^codex mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest /);
   const box = (await dialog.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);

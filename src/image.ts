@@ -1,7 +1,7 @@
 /** Draws a card as a standalone image in its own colors. */
 import { fitText, SIZE, visibleSquares, type BingoState, type Measure } from "./card";
 import { cardInks } from "./colors";
-import type { CardFont } from "./fonts";
+import { withinPatience, type CardFont } from "./fonts";
 import { layoutImage, type ImageSize } from "./image-layout";
 
 const LINE = 1.16;
@@ -14,19 +14,30 @@ const directionOf = (text: string): CanvasDirection => (RTL.test(text.match(/\p{
  * `font` is the loaded Google font the card is shown in, or null for the site's own.
  * Text is the same size on a square whether it is marked or not, and moves up to make room for a check.
  * Fonts are loaded first because canvas text doesn't wait for them, and each file covers only part of Unicode.
+ * If the card's font can't all be loaded in time, the whole image uses the site's own.
+ * The site's fonts may fail quietly, because some of them are only stand-ins a computer might have.
  */
-export async function drawCard({ card, marks }: BingoState, size: ImageSize, font: CardFont | null): Promise<HTMLCanvasElement> {
+export async function drawCard({ card, marks }: BingoState, size: ImageSize, font: CardFont | null): Promise<{ canvas: HTMLCanvasElement; fellBack: boolean }> {
   const inks = cardInks(card.colors);
   const styles = getComputedStyle(document.documentElement);
+  let used = font;
   const family = (own: string) => (px: number) =>
-    `${font?.weight ?? 600} ${px}px ${font ? `"${font.name}", ` : ""}${styles.getPropertyValue(own)}`;
+    `${used?.weight ?? 600} ${px}px ${used ? `"${used.name}", ` : ""}${styles.getPropertyValue(own)}`;
   const headline = family("--headline");
   const body = family("--body");
   const squares = visibleSquares(card);
-  await Promise.all([
-    document.fonts.load(headline(100), `${card.title}BINGO`),
-    document.fonts.load(body(40), squares.join(" ") || "A"),
-  ]).catch(() => undefined);
+  const headings = `${card.title}BINGO`;
+  const labels = squares.join(" ") || "A";
+  const own = withinPatience(Promise.all([
+    document.fonts.load(`600 100px ${styles.getPropertyValue("--headline")}`, headings),
+    document.fonts.load(`600 40px ${styles.getPropertyValue("--body")}`, labels),
+  ])).catch(() => undefined);
+  if (font) {
+    await withinPatience(document.fonts.load(`${font.weight} 40px "${font.name}"`, headings + labels)).catch(() => {
+      used = null;
+    });
+  }
+  await own;
 
   const canvas = document.createElement("canvas");
   canvas.width = size.width;
@@ -123,12 +134,13 @@ export async function drawCard({ card, marks }: BingoState, size: ImageSize, fon
   ctx.stroke();
   ctx.lineWidth = 8 * unit;
   ctx.strokeRect(left, top, width, height);
-  return canvas;
+  return { canvas, fellBack: used !== font };
 }
 
-export async function cardImage(state: BingoState, size: ImageSize, font: CardFont | null): Promise<Blob> {
-  const canvas = await drawCard(state, size, font);
-  return new Promise((resolve, reject) => {
+export async function cardImage(state: BingoState, size: ImageSize, font: CardFont | null): Promise<{ blob: Blob; fellBack: boolean }> {
+  const { canvas, fellBack } = await drawCard(state, size, font);
+  const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The image came back empty"))), "image/png");
   });
+  return { blob, fellBack };
 }
