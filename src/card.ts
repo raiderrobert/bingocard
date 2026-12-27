@@ -1,4 +1,6 @@
 /** Bingo card rules: the card itself, the share link format and text fitting. No DOM. */
+import { DEFAULT_COLORS, hasDefaultColors, parseHex, type CardColors } from "./colors";
+import { isFontName } from "./fonts";
 
 export const SIZE = 5;
 export const SQUARES = SIZE * SIZE;
@@ -13,17 +15,32 @@ export interface BingoCard {
   squares: string[];
   free: boolean;
   freeText: string;
+  /** Whether to show BINGO above the columns. */
+  header: boolean;
+  colors: CardColors;
+  /** A Google font family, or an empty string for the site's own fonts. */
+  font: string;
 }
 
 export interface BingoState {
   card: BingoCard;
   marks: boolean[];
+  /** Text waiting in the tray, newest first. It stays in this browser. */
+  ideas: string[];
 }
 
 export class BingoError extends Error {}
 
 export function blankCard(): BingoCard {
-  return { title: "", squares: Array<string>(SQUARES).fill(""), free: true, freeText: DEFAULT_FREE_TEXT };
+  return {
+    title: "", squares: Array<string>(SQUARES).fill(""), free: true, freeText: DEFAULT_FREE_TEXT,
+    header: false, colors: { ...DEFAULT_COLORS }, font: "",
+  };
+}
+
+/** Whether a card has the look every card had before there was a choice. */
+export function hasOriginalLook(card: BingoCard): boolean {
+  return !card.header && !card.font && hasDefaultColors(card.colors);
 }
 
 /** A free center starts marked. */
@@ -33,15 +50,26 @@ export function startingMarks(card: BingoCard): boolean[] {
 
 export function blankState(): BingoState {
   const card = blankCard();
-  return { card, marks: startingMarks(card) };
+  return freshState(card);
 }
 
-export function isBlank({ card }: BingoState): boolean {
-  return !card.title && card.squares.every((text) => !text) && card.freeText === DEFAULT_FREE_TEXT;
+/** A card nobody has marked, with an empty tray. */
+export function freshState(card: BingoCard): BingoState {
+  return { card, marks: startingMarks(card), ideas: [] };
+}
+
+/** Whether there is nothing here anyone would miss. */
+export function isBlank({ card, ideas }: BingoState): boolean {
+  return !card.title && card.squares.every((text) => !text) && card.freeText === DEFAULT_FREE_TEXT && ideas.length === 0
+    && hasOriginalLook(card);
+}
+
+export function squareText(card: BingoCard, index: number): string {
+  return card.free && index === CENTER ? card.freeText : card.squares[index];
 }
 
 export function visibleSquares(card: BingoCard): string[] {
-  return card.squares.map((text, index) => (card.free && index === CENTER ? card.freeText : text));
+  return card.squares.map((_, index) => squareText(card, index));
 }
 
 export function hasOwnMarks(state: BingoState): boolean {
@@ -94,14 +122,14 @@ export function isTooLong(text: string, limit: number): boolean {
   return codePoints(cleanText(text)) > limit;
 }
 
-/** One square per line. Blank lines are skipped, and list bullets or a full set of numbers are removed. */
-export function parseList(source: string, limit: number): string[] {
+/** One idea per line. Blank lines are skipped, and list bullets or a full set of numbers are removed. */
+export function parseList(source: string, room: number): string[] {
   let lines = source.split(/\r\n|[\n\r\u2028\u2029]/).map(cleanText).filter(Boolean);
   if (lines.length === 0) throw new BingoError("Paste at least one line first.");
   if (lines.every((line) => /^\d+[.)]\s+\S/.test(line))) lines = lines.map((line) => line.replace(/^\d+[.)]\s+/, ""));
   else lines = lines.map((line) => line.replace(/^[-*•]\s+(?=\S)/, ""));
-  if (lines.length > limit) {
-    throw new BingoError(`That list has ${lines.length} lines and this card holds ${limit}. Remove ${lines.length - limit} and try again.`);
+  if (lines.length > room) {
+    throw new BingoError(`That list has ${lines.length} lines and there is room for ${room}. Remove ${lines.length - room} and try again.`);
   }
   const long = lines.findIndex((line) => codePoints(line) > SQUARE_LIMIT);
   if (long >= 0) {
@@ -110,19 +138,7 @@ export function parseList(source: string, limit: number): string[] {
   return lines;
 }
 
-/** Fills the card from the top left, skipping a free center. Squares past the end of the list go blank. */
-export function fillCard(card: BingoCard, items: string[]): BingoCard {
-  const queue = [...items];
-  const squares = card.squares.map((text, index) => (card.free && index === CENTER ? text : (queue.shift() ?? "")));
-  return { ...card, squares };
-}
-
-// --- Share links -----------------------------------------------------------
-// #card=1.<base64url of UTF-8 JSON [title, free 0|1, 25 squares, marks bitmask?]>
-// The fragment is never sent to a server. Everything read from it is untrusted.
-
 const PREFIX = "#card=";
-const VERSION = "1.";
 /** Room for every field at its limit in four-byte characters. */
 const MAX_PAYLOAD = 24_000;
 
@@ -130,27 +146,33 @@ export function isShareHash(hash: string): boolean {
   return hash.startsWith(PREFIX);
 }
 
-export function encodeShare(state: BingoState, includeMarks = false): string {
-  const { card, marks } = state;
-  const data: unknown[] = [
-    cleanText(card.title),
-    card.free ? 1 : 0,
-    visibleSquares(card).map(cleanText),
-  ];
+/**
+ * The card as a URL fragment, which browsers never send to a server.
+ *
+ * Version 1 is a card with the original look: `[title, free 0|1, 25 squares, marks?]`.
+ * Version 2 adds the look: `[title, free 0|1, 25 squares, header 0|1, [background, text, marked], font, marks?]`.
+ * Both are base64url of UTF-8 JSON. Marks are a bitmask over the squares in reading order.
+ * Only what the card shows goes in, so never the ideas.
+ */
+export function encodeShare({ card, marks }: BingoState, includeMarks = false): string {
+  const data: unknown[] = [cleanText(card.title), card.free ? 1 : 0, visibleSquares(card).map(cleanText)];
+  const original = hasOriginalLook(card);
+  if (!original) {
+    const { background, text, marked } = card.colors;
+    data.push(card.header ? 1 : 0, [background, text, marked].map((color) => color.slice(1)), card.font);
+  }
   if (includeMarks) data.push(marks.reduce((bits, marked, index) => (marked ? bits | (1 << index) : bits), 0));
   const bytes = new TextEncoder().encode(JSON.stringify(data));
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return PREFIX + VERSION + btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `${PREFIX}${original ? 1 : 2}.${btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
 }
 
+/** Reads a link's fragment. Everything in it is untrusted, so anything unexpected is refused. */
 export function decodeShare(hash: string): BingoState {
   const damaged = () => new BingoError("This share link is incomplete or damaged, so the card can't be opened. Ask for the link again.");
-  if (!isShareHash(hash)) throw damaged();
-  const body = hash.slice(PREFIX.length);
-  if (!body.startsWith(VERSION) || body.length > MAX_PAYLOAD) throw damaged();
-  const encoded = body.slice(VERSION.length);
-  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) throw damaged();
+  const [, version, encoded] = /^#card=([12])\.([A-Za-z0-9_-]+)$/.exec(hash) ?? [];
+  if (!encoded || encoded.length > MAX_PAYLOAD) throw damaged();
 
   let data: unknown;
   try {
@@ -161,23 +183,31 @@ export function decodeShare(hash: string): BingoState {
     throw damaged();
   }
 
-  if (!Array.isArray(data) || data.length < 3 || data.length > 4) throw damaged();
-  const [title, free, squares, bits] = data as unknown[];
-  if (!isField(title, TITLE_LIMIT) || (free !== 0 && free !== 1)) throw damaged();
-  if (!isFieldList(squares)) throw damaged();
-  if (data.length === 4 && !(Number.isInteger(bits) && (bits as number) >= 0 && (bits as number) < 2 ** SQUARES)) throw damaged();
+  const looks = version === "2" ? 3 : 0;
+  if (!Array.isArray(data) || data.length < 3 + looks || data.length > 4 + looks) throw damaged();
+  const [title, free, squares] = data as unknown[];
+  const [header, inks, font] = looks ? data.slice(3, 6) : [0, Object.values(DEFAULT_COLORS).map((color) => color.slice(1)), ""];
+  if (!isField(title, TITLE_LIMIT) || !isFieldList(squares)) throw damaged();
+  if ((free !== 0 && free !== 1) || (header !== 0 && header !== 1) || (font !== "" && !isFontName(font))) throw damaged();
+  if (!Array.isArray(inks) || inks.length !== 3) throw damaged();
+  const [background, text, marked] = inks.map((ink) => parseHex(typeof ink === "string" ? `#${ink}` : null));
+  if (!background || !text || !marked) throw damaged();
+  const bits: unknown = data[3 + looks];
+  const hasMarks = data.length === 4 + looks;
+  if (hasMarks && !(Number.isInteger(bits) && (bits as number) >= 0 && (bits as number) < 2 ** SQUARES)) throw damaged();
 
-  const texts = squares.map((text) => fieldText(text, SQUARE_LIMIT));
+  const texts = squares.map((value) => fieldText(value, SQUARE_LIMIT));
   const card: BingoCard = {
     title: fieldText(title, TITLE_LIMIT),
     free: free === 1,
     freeText: free === 1 ? texts[CENTER] : DEFAULT_FREE_TEXT,
-    squares: free === 1 ? texts.map((text, index) => (index === CENTER ? "" : text)) : texts,
+    squares: free === 1 ? texts.map((value, index) => (index === CENTER ? "" : value)) : texts,
+    header: header === 1,
+    colors: { background, text, marked },
+    font,
   };
-  const marks = data.length === 4
-    ? texts.map((_, index) => ((bits as number) & (1 << index)) !== 0)
-    : startingMarks(card);
-  return { card, marks };
+  const marks = hasMarks ? texts.map((_, index) => ((bits as number) & (1 << index)) !== 0) : startingMarks(card);
+  return { card, marks, ideas: [] };
 }
 
 function isField(value: unknown, limit: number): value is string {
@@ -188,24 +218,42 @@ function isFieldList(value: unknown): value is string[] {
   return Array.isArray(value) && value.length === SQUARES && value.every((text) => isField(text, SQUARE_LIMIT));
 }
 
-/** Checks a card read back from local storage, which other code or an older version may have written. */
+/**
+ * Checks a card read back from local storage, which other code or an older version may have written.
+ * Cards saved before colors, fonts, headers and ideas existed have none of those fields.
+ * They get the original look, and one bad setting never costs anyone the card's text.
+ */
 export function parseState(value: unknown): BingoState | null {
   if (typeof value !== "object" || value === null) return null;
-  const { card, marks } = value as { card?: Partial<BingoCard>; marks?: unknown };
+  const { card, marks, ideas } = value as { card?: Partial<BingoCard>; marks?: unknown; ideas?: unknown };
   if (typeof card !== "object" || card === null) return null;
   if (!isField(card.title, TITLE_LIMIT) || !isField(card.freeText, SQUARE_LIMIT)) return null;
   if (typeof card.free !== "boolean" || !isFieldList(card.squares) || !isMarks(marks)) return null;
+  const colors: Partial<Record<keyof CardColors, unknown>> = typeof card.colors === "object" && card.colors !== null ? card.colors : {};
   return {
-    card: { title: card.title, squares: [...card.squares], free: card.free, freeText: card.freeText },
+    card: {
+      title: card.title,
+      squares: [...card.squares],
+      free: card.free,
+      freeText: card.freeText,
+      header: card.header === true,
+      colors: {
+        background: parseHex(colors.background) ?? DEFAULT_COLORS.background,
+        text: parseHex(colors.text) ?? DEFAULT_COLORS.text,
+        marked: parseHex(colors.marked) ?? DEFAULT_COLORS.marked,
+      },
+      font: isFontName(card.font) ? card.font : "",
+    },
     marks: [...marks],
+    ideas: Array.isArray(ideas)
+      ? ideas.filter((idea): idea is string => typeof idea === "string").map((idea) => fieldText(idea, SQUARE_LIMIT)).filter(Boolean)
+      : [],
   };
 }
 
 export function isMarks(value: unknown): value is boolean[] {
   return Array.isArray(value) && value.length === SQUARES && value.every((mark) => typeof mark === "boolean");
 }
-
-// --- Text fitting ----------------------------------------------------------
 
 export type Measure = (text: string, size: number) => number;
 

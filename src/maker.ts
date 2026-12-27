@@ -1,13 +1,30 @@
+/** The page's behavior: drawing the card, typing on it, moving squares and ideas, and keeping cards safe. */
+import { addIdeas, drop, fillEmpty, IDEAS_LIMIT, isMovable, setFree, shuffle, type Piece, type Target } from "./board";
 import {
-  BingoError, blankState, CENTER, clampText, cleanText, DEFAULT_FREE_TEXT, decodeShare, encodeShare, fieldText,
-  fillCard, fitText, hasOwnMarks, imageName, isBlank, isShareHash, isTooLong, parseList, SIZE, SQUARE_LIMIT, SQUARES,
-  startingMarks, TITLE_LIMIT, visibleSquares, type BingoState,
+  BingoError, blankState, CENTER, clampText, decodeShare, encodeShare, fieldText, fitText, freshState, hasOwnMarks,
+  imageName, isBlank, isShareHash, parseList, SIZE, SQUARE_LIMIT, SQUARES, squareText, startingMarks, TITLE_LIMIT,
+  visibleSquares, type BingoState,
 } from "./card";
-import { BingoStorage } from "./storage";
+import { cardInks, COLOR_SETS, colorWarning, parseHex, sameColors, type CardColors, type ColorPart } from "./colors";
+import { enableDragging } from "./drag";
+import { focusText, makePlainText, setEditable, showText } from "./editable";
+import { fontPicker } from "./font-picker";
+import { fontList, loadFont, type CardFont } from "./fonts";
+import { IMAGE_SIZES } from "./image-layout";
 import { prefillTool } from "./prefill";
+import { savedCards } from "./saved-cards";
+import { BingoStorage } from "./storage";
 import { registerTool } from "./webmcp";
 
-type Mode = "edit" | "mark";
+type Mode = "edit" | "play";
+
+const OWN_FONT = "Source Serif and Newsreader";
+
+const PARTS: readonly { part: ColorPart; name: string }[] = [
+  { part: "background", name: "Background" },
+  { part: "text", name: "Text and lines" },
+  { part: "marked", name: "Marked squares" },
+];
 
 /** Where this build is hosted, for example https://example.com/bingo/ */
 const home = new URL(import.meta.env.BASE_URL, location.origin).href;
@@ -20,46 +37,62 @@ function localStore(): Storage | null {
   }
 }
 
+function element(tag: string, className: string, text = ""): HTMLElement {
+  const made = document.createElement(tag);
+  made.className = className;
+  made.textContent = text;
+  return made;
+}
+
+function button(className: string, text = ""): HTMLButtonElement {
+  const made = element("button", className, text) as HTMLButtonElement;
+  made.type = "button";
+  return made;
+}
+
 /** Card text only ever reaches the page through textContent and value, never as markup. */
 export function mountBingo(): void {
   const root = document.getElementById("bingo");
   if (!root) return;
   const get = <T extends HTMLElement>(id: string) => document.getElementById(`bingo-${id}`) as T;
 
+  const cardSection = get("card");
   const cardTitle = get("card-title");
   const grid = get("grid");
-  const texts: HTMLElement[] = [];
-  const buttons = Array.from({ length: SQUARES }, (_, index) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "bingo-square";
-    button.dataset.square = String(index);
-    const place = document.createElement("span");
-    place.className = "sr-only";
-    place.textContent = `Row ${Math.floor(index / SIZE) + 1}, column ${(index % SIZE) + 1}: `;
-    const text = document.createElement("span");
-    text.className = "bingo-text";
-    text.dir = "auto";
-    button.append(place, text);
-    texts.push(text);
-    return button;
-  });
-  grid.append(...buttons);
-  const titleInput = get<HTMLInputElement>("title-input");
-  const squareInput = get<HTMLTextAreaElement>("square-input");
-  const squareLabel = get("square-label");
-  const freeInput = get<HTMLInputElement>("free");
-  const listInput = get<HTMLTextAreaElement>("list-input");
-  const listError = get("list-error");
+  const tray = get("tray");
+  const ideaList = get("ideas");
+  const addInput = get<HTMLInputElement>("add");
+  const addError = get("add-error");
+  const imageSize = get<HTMLSelectElement>("image-size");
   const includeMarks = get<HTMLInputElement>("include-marks");
-  const picker = get<HTMLSelectElement>("picker");
   const linkField = get("link-field");
   const link = get<HTMLInputElement>("link");
   const alertText = get("alert");
+  const hint = get("hint");
   const status = get("status");
   const statusText = get("status-text");
-  const undoButton = get<HTMLButtonElement>("undo");
+  const fontStatus = get("font-status");
+  const dialog = get<HTMLDialogElement>("dialog");
   const modeButtons = [...root.querySelectorAll<HTMLButtonElement>("[data-set-mode]")];
+  const undoButton = get<HTMLButtonElement>("undo");
+
+  const letters = [..."BINGO"].map((letter) => {
+    const made = element("span", "bingo-letter", letter);
+    made.setAttribute("aria-hidden", "true");
+    return made;
+  });
+  const squares = Array.from({ length: SQUARES }, (_, index) => {
+    const square = element("div", "bingo-square");
+    square.dataset.square = String(index);
+    const place = element("span", "sr-only");
+    const text = element("span", "bingo-text");
+    text.dir = "auto";
+    text.enterKeyHint = "next";
+    square.append(place, text);
+    return { square, place, text };
+  });
+  grid.append(...letters, ...squares.map(({ square }) => square));
+  imageSize.append(...IMAGE_SIZES.map(({ id: value, name }) => new Option(name, value)));
 
   const storage = new BingoStorage(localStore());
   let id = newId();
@@ -67,13 +100,27 @@ export function mountBingo(): void {
   /** The fragment of the shared card on screen, or null for the visitor's own card. */
   let shared: string | null = null;
   let mode: Mode = "edit";
+  /** The square the keyboard is on. */
   let active = 0;
+  /** The square being typed in. */
+  let editing: number | null = null;
+  /** What was picked up without dragging, and is waiting to be put down. */
+  let carrying: Piece | null = null;
+  /** The idea the Tab key reaches. */
+  let activeIdea = 0;
+  /** The card before a run of color changes, so one Undo takes back the whole run. */
+  let beforeColor: BingoState | null = null;
+  /** The font the card is asking for, or null to ask again. */
+  let wantedFont: string | null = "";
+  /** The Google font on screen, or null for the site's own. */
+  let shownFont: CardFont | null = null;
+  /** Settles when the wanted font is on screen or has failed. */
+  let fontReady: Promise<void> = Promise.resolve();
   let undo: (() => void) | null = null;
   let statusTimer = 0;
   /** The last change on screen could not be stored. */
   let unsaved = false;
 
-  // --- Messages ---
 
   function say(message: string, undoAction: (() => void) | null = null): void {
     clearTimeout(statusTimer);
@@ -88,10 +135,8 @@ export function mountBingo(): void {
     alertText.textContent = message;
   }
 
-  // --- Saving ---
-
-  function save(): void {
-    const saved = shared ? storage.saveSharedMarks(shared, state.marks) : storage.save(id, state);
+  function save(updated = Date.now()): void {
+    const saved = shared ? storage.saveSharedMarks(shared, state.marks) : storage.save(id, state, updated);
     setUnsaved(!saved);
     if (!saved) {
       warn(shared
@@ -119,273 +164,642 @@ export function mountBingo(): void {
     return hasNothingToLose() || storage.holds(id, state) || storage.save(id, state) || storage.holds(id, state);
   }
 
-  // --- Drawing ---
+  const showSaved = savedCards(get("saved"), openSaved);
+  const fonts = fontPicker(get("font"), get("font-list"), OWN_FONT, (name) => {
+    if (name !== state.card.font) {
+      wantedFont = null;
+      commit(setCard({ font: name }), "Font changed.");
+      return;
+    }
+    wantedFont = null;
+    drawFont();
+  }, () => {
+    fontStatus.textContent = "The font list couldn't be loaded. Check your connection and try again.";
+  });
+  window.addEventListener("online", () => {
+    if (state.card.font === (shownFont?.name ?? "")) return;
+    wantedFont = null;
+    drawFont();
+  });
 
   const pen = document.createElement("canvas").getContext("2d");
+  const coarse = matchMedia("(pointer: coarse)");
 
+  function place(index: number): string {
+    if (state.card.free && index === CENTER) return "Free center square";
+    return `Row ${Math.floor(index / SIZE) + 1}, column ${(index % SIZE) + 1}`;
+  }
+
+  /** At the smallest size the row grows instead, so text is never cut off. */
   function fitSquare(index: number): void {
-    const button = buttons[index];
-    const text = texts[index].textContent ?? "";
-    const styles = getComputedStyle(button);
-    const width = button.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight);
+    const { square, text } = squares[index];
+    const content = text.textContent ?? "";
+    const styles = getComputedStyle(square);
+    const width = square.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight);
     const row = parseFloat(getComputedStyle(grid).getPropertyValue("--row"));
     const height = row - parseFloat(styles.paddingTop) - parseFloat(styles.paddingBottom);
-    if (!pen || !text || !(width > 0) || !(height > 0)) return;
+    if (!pen || !content || !(width > 0) || !(height > 0)) return;
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
     const narrow = width < 90;
     const min = Math.round((narrow ? 11 : 13) * rem);
     const wordMin = Math.round((narrow ? 10 : 11) * rem);
     const max = Math.max(min, Math.round(Math.min(23, width * 0.21) * rem));
-    const { size, broken } = fitText(text, { width, height, max, min, lineHeight: 1.16, wordMin, brokenMax: min }, (part, px) => {
-      pen.font = `600 ${px}px ${styles.fontFamily}`;
-      return pen.measureText(part).width;
+    const { size, broken } = fitText(content, { width, height, max, min, lineHeight: 1.16, wordMin, brokenMax: min }, (piece, px) => {
+      pen.font = `${styles.fontWeight} ${px}px ${styles.fontFamily}`;
+      return pen.measureText(piece).width;
     });
-    // At the smallest size the row grows instead, so text is never cut off.
-    button.style.setProperty("--text-size", `${size}px`);
-    button.toggleAttribute("data-broken", broken);
+    square.style.setProperty("--text-size", `${size}px`);
+    square.toggleAttribute("data-broken", broken);
   }
 
+  /** Narrow squares are taller than they are wide, which buys phones a readable size. */
   function fitAll(): void {
-    const width = buttons[0].clientWidth;
+    const width = squares[0].square.clientWidth;
     if (!width) return;
-    // Narrow squares are taller than they are wide, which buys phones a readable size.
     grid.style.setProperty("--row", `${Math.round(width < 90 ? width * 1.3 : width)}px`);
-    buttons.forEach((_, index) => fitSquare(index));
+    squares.forEach((_, index) => fitSquare(index));
   }
 
   function drawSquare(index: number): void {
-    const text = visibleSquares(state.card)[index];
+    const { square, place: label, text: field } = squares[index];
+    const text = squareText(state.card, index);
     const marked = state.marks[index];
-    const button = buttons[index];
-    if (texts[index].textContent !== text) {
-      texts[index].textContent = text;
-      fitSquare(index);
+    const typing = editing === index;
+    const before = field.textContent;
+    showText(field, text, SQUARE_LIMIT);
+    if (field.textContent !== before) fitSquare(index);
+    label.textContent = typing ? "" : `${place(index)}: ${text ? "" : "empty"}`;
+    square.toggleAttribute("data-marked", marked);
+    square.toggleAttribute("data-editing", typing);
+    square.toggleAttribute("data-fixed", mode === "edit" && !isMovable(state, index));
+    square.toggleAttribute("data-carried", carrying?.from === "square" && carrying.index === index);
+    if (typing) {
+      square.removeAttribute("role");
+      square.removeAttribute("tabindex");
+      square.removeAttribute("aria-pressed");
+      return;
     }
-    button.toggleAttribute("data-marked", marked);
-    if (mode === "mark") {
-      button.setAttribute("aria-pressed", String(marked));
-      button.removeAttribute("aria-current");
+    square.setAttribute("role", "button");
+    square.tabIndex = index === active ? 0 : -1;
+    if (mode === "play") square.setAttribute("aria-pressed", String(marked));
+    else square.removeAttribute("aria-pressed");
+  }
+
+  function drawGrid(): void {
+    const { header } = state.card;
+    grid.toggleAttribute("data-header", header);
+    for (const letter of letters) letter.hidden = !header;
+    squares.forEach((_, index) => drawSquare(index));
+  }
+
+  function drawColors(): void {
+    const { colors } = state.card;
+    const inks = cardInks(colors);
+    for (const [name, value] of Object.entries({
+      page: inks.page, square: inks.square, "square-hover": inks.squareHover, text: inks.text, muted: inks.muted,
+      marked: inks.marked, "marked-hover": inks.markedHover, "on-marked": inks.onMarked, ring: inks.ring,
+    })) root!.style.setProperty(`--card-${name}`, value);
+
+    [...get("sets").children].forEach((made, index) => {
+      made.setAttribute("aria-pressed", String(sameColors(COLOR_SETS[index].colors, colors)));
+    });
+    for (const input of get("parts").querySelectorAll("input")) input.value = colors[input.dataset.part as ColorPart];
+    const warning = colorWarning(colors);
+    if (get("color-warning").textContent !== warning) get("color-warning").textContent = warning;
+  }
+
+  function useFont(font: CardFont | null): void {
+    shownFont = font;
+    if (font) {
+      root!.style.setProperty("--card-face", `"${font.name}"`);
+      root!.style.setProperty("--card-weight", String(font.weight));
     } else {
-      button.removeAttribute("aria-pressed");
-      if (index === active) button.setAttribute("aria-current", "true");
-      else button.removeAttribute("aria-current");
+      root!.style.removeProperty("--card-face");
+      root!.style.removeProperty("--card-weight");
     }
-    button.tabIndex = index === active ? 0 : -1;
+    fitAll();
+  }
+
+  /** Loads the card's font if it isn't the one on screen. The site's own font shows until it arrives. */
+  function drawFont(): void {
+    const name = state.card.font;
+    fonts.show(name);
+    if (name === wantedFont) return;
+    wantedFont = name;
+    fontStatus.textContent = "";
+    useFont(null);
+    fontReady = name ? bringFont(name) : Promise.resolve();
+  }
+
+  /** A name that isn't on the list never reaches an address or a style. */
+  async function bringFont(name: string): Promise<void> {
+    const stale = () => wantedFont !== name;
+    fontStatus.textContent = `Loading ${name}…`;
+    try {
+      const font = (await fontList()).find((entry) => entry.name === name);
+      if (stale()) return;
+      if (!font) {
+        wantedFont = state.card.font = "";
+        fonts.show("");
+        fontStatus.textContent = "This card's font isn't on the list, so it uses the site's font.";
+        return;
+      }
+      await loadFont(font, `${state.card.title}BINGO${visibleSquares(state.card).join("")}`);
+      if (stale()) return;
+      fontStatus.textContent = "";
+      useFont(font);
+    } catch {
+      if (!stale()) fontStatus.textContent = `${name} couldn't be loaded, so the card is in the site's font for now. Check your connection, then pick it again.`;
+    }
   }
 
   function drawTitle(): void {
-    cardTitle.textContent = state.card.title || "Untitled card";
-    cardTitle.toggleAttribute("data-empty", !state.card.title);
+    const editable = mode === "edit" && shared === null;
+    showText(cardTitle, state.card.title, TITLE_LIMIT);
+    if (editable !== cardTitle.isContentEditable) setEditable(cardTitle, editable);
+    if (editable) {
+      cardTitle.setAttribute("role", "textbox");
+      cardTitle.setAttribute("aria-label", "Title");
+    } else {
+      cardTitle.removeAttribute("role");
+      cardTitle.removeAttribute("aria-label");
+    }
+    cardSection.setAttribute("aria-label", state.card.title || "Untitled card");
   }
 
-  function drawActive(): void {
-    const row = Math.floor(active / SIZE) + 1;
-    const column = (active % SIZE) + 1;
-    squareLabel.textContent = state.card.free && active === CENTER ? "Free center square" : `Row ${row}, column ${column}`;
-    squareInput.value = visibleSquares(state.card)[active];
+  function drawIdeas(): void {
+    activeIdea = Math.max(0, Math.min(activeIdea, state.ideas.length - 1));
+    ideaList.replaceChildren(...state.ideas.map((idea, index) => {
+      const made = button("bingo-idea", idea);
+      made.dataset.idea = String(index);
+      made.dir = "auto";
+      made.tabIndex = index === activeIdea ? 0 : -1;
+      made.toggleAttribute("data-carried", carrying?.from === "idea" && carrying.index === index);
+      return made;
+    }));
   }
 
-  function drawMarkOptions(): void {
-    const marked = hasOwnMarks(state);
-    get("marks-option").hidden = !marked;
-    get("clear-marks").hidden = !marked;
+  /** The line under the card says what to do next. */
+  function drawHint(): void {
+    const own = shared === null;
+    const text = carrying
+      ? `Moving “${pieceText(carrying)}”. Choose a square to put it on${carrying.from === "square" ? ", or put it in your ideas" : ""}.`
+      : mode === "play" || !own ? (own ? "Select a square to mark it. Select it again to clear it." : "")
+        : coarse.matches ? "Tap a square to type. Press and hold to drag it."
+          : "Click a square to type. Drag it to move it.";
+    if (hint.textContent !== text) hint.textContent = text;
+    get("move").hidden = carrying !== null || mode !== "edit" || !own || !root!.hasAttribute("data-chosen") || !isMovable(state, active);
+    get("to-ideas").hidden = carrying?.from !== "square" || !pieceText(carrying);
+    get("delete-idea").hidden = carrying?.from !== "idea";
+    get("cancel-move").hidden = carrying === null;
+    get("keys").textContent = mode === "edit"
+      ? "Use the arrow keys to move between squares. Press Enter to type, or Space to pick up a square and move it."
+      : "Use the arrow keys to move between squares.";
+    root!.toggleAttribute("data-carrying", carrying !== null);
   }
 
-  function drawPicker(): void {
-    const cards = storage.list();
-    const options = cards.map((card) => new Option(card.state.card.title || "Untitled card", card.id));
-    if (!cards.some((card) => card.id === id)) options.unshift(new Option(state.card.title || "New card", id));
-    picker.replaceChildren(...options);
-    picker.value = id;
-    get("picker-field").hidden = options.length < 2;
-    get("delete").hidden = cards.length === 0;
+  /** Newest first, with the card on screen on top while this browser can't save it. */
+  function drawSaved(): void {
+    const cards = storage.list().map((card) => ({ ...card, open: card.id === id, saved: true }));
+    if (unsaved && !isBlank(state)) {
+      showSaved([{ id, state, updated: 0, open: true, saved: false }, ...cards.filter((card) => card.id !== id)]);
+    } else showSaved(cards);
+    get("delete").hidden = cards.length === 0 && isBlank(state);
   }
 
   function draw(): void {
+    const own = shared === null;
+    const { card } = state;
     root!.dataset.mode = mode;
+    drawColors();
     drawTitle();
-    buttons.forEach((_, index) => drawSquare(index));
-    titleInput.value = state.card.title;
-    freeInput.checked = state.card.free;
-    drawActive();
-    drawMarkOptions();
-    get("shared").hidden = shared === null;
-    get("own").hidden = shared !== null;
-    get("cards").hidden = shared !== null;
-    get("editor").hidden = mode !== "edit";
-    get("mark-help").hidden = mode !== "mark";
-    for (const button of modeButtons) button.setAttribute("aria-pressed", String(button.dataset.setMode === mode));
+    drawGrid();
+    drawFont();
+    drawIdeas();
+    drawHint();
+    get("marks").hidden = !hasOwnMarks(state);
+    get("shared").hidden = own;
+    get("own").hidden = !own;
+    get("cards").hidden = !own;
+    tray.hidden = !own || mode !== "edit";
+    for (const made of modeButtons) made.setAttribute("aria-pressed", String(made.dataset.setMode === mode));
+    get("header").setAttribute("aria-pressed", String(card.header));
+    get("free").setAttribute("aria-pressed", String(card.free));
     linkField.hidden = true;
-    if (shared === null) drawPicker();
+    if (own) drawSaved();
   }
-
-  // --- Changing the card ---
 
   /** Any change settles the last message: an old Undo must not overwrite newer work. */
   function changed(): void {
+    beforeColor = null;
     say("");
     warn("");
     linkField.hidden = true;
     save();
-    if (!shared) drawPicker();
+    if (!shared) drawSaved();
   }
 
   function replaceState(next: BingoState): void {
+    stopDragging();
+    stopMoving();
+    stopTyping();
     state = next;
     changed();
     draw();
   }
 
+  function setCard(change: Partial<BingoState["card"]>): BingoState {
+    return { ...state, card: { ...state.card, ...change } };
+  }
+
+  /** Makes a change that Undo can take back. */
+  function commit(next: BingoState, message: string): void {
+    const before = state;
+    replaceState(next);
+    say(message, () => replaceState(before));
+  }
+
   function select(index: number): void {
     const previous = active;
     active = index;
+    root!.toggleAttribute("data-chosen", true);
     drawSquare(previous);
     drawSquare(active);
-    drawActive();
+    drawHint();
+  }
+
+  function focusSquare(index: number, options?: FocusOptions): void {
+    select(index);
+    squares[index].square.focus(options);
   }
 
   function toggleMark(index: number): void {
     state.marks[index] = !state.marks[index];
     select(index);
     changed();
-    drawMarkOptions();
+    get("marks").hidden = !hasOwnMarks(state);
   }
 
-  function setSquareText(index: number, text: string): void {
-    if (state.card.free && index === CENTER) state.card.freeText = text;
-    else state.card.squares[index] = text;
+  /** Starts typing in a square, with the caret where it was clicked or at the end. */
+  function type(index: number, point: { x: number; y: number } | null = null): void {
+    if (editing === index) return;
+    stopTyping();
+    editing = index;
+    const { text } = squares[index];
+    setEditable(text, true);
+    text.setAttribute("role", "textbox");
+    text.setAttribute("aria-label", place(index));
+    select(index);
+    focusText(text, point);
+  }
+
+  function stopTyping(): void {
+    if (editing === null) return;
+    const index = editing;
+    editing = null;
+    const { text } = squares[index];
+    setEditable(text, false);
+    text.removeAttribute("role");
+    text.removeAttribute("aria-label");
+    const value = squareText(state.card, index);
+    if (text.textContent !== value) text.textContent = value;
     drawSquare(index);
+    fitSquare(index);
   }
 
-  /** Reads a field, trimming anything past the limit without disturbing an unfinished IME entry. */
-  function readField(field: HTMLInputElement | HTMLTextAreaElement, limit: number, event: Event): string {
-    const long = isTooLong(field.value, limit);
-    if (long && !(event as InputEvent).isComposing) field.value = clampText(cleanText(field.value), limit);
-    return fieldText(field.value, limit);
+  /** Enter skips the free center, which already has its text. */
+  function step(from: number, by: 1 | -1): void {
+    const stops = squares.map((_, index) => index).filter((index) => isMovable(state, index) || index === from);
+    type(stops[(stops.indexOf(from) + by + stops.length) % stops.length]);
   }
 
-  function onField(field: HTMLInputElement | HTMLTextAreaElement, limit: number, name: string, apply: (text: string) => void): void {
-    const update = (event: Event) => {
-      const long = isTooLong(field.value, limit);
-      apply(readField(field, limit, event));
+  makePlainText(cardTitle, {
+    limit: TITLE_LIMIT,
+    changed(text) {
+      state.card.title = text;
+      cardSection.setAttribute("aria-label", text || "Untitled card");
       changed();
-      if (long) say(`${name} can be up to ${limit} characters, so the end was left off.`);
-    };
-    field.addEventListener("input", update);
-    field.addEventListener("compositionend", update);
-  }
-
-  onField(titleInput, TITLE_LIMIT, "Titles", (text) => {
-    state.card.title = text;
-    drawTitle();
+    },
+    cut: () => say(`Titles can be up to ${TITLE_LIMIT} characters, so the end was left off.`),
+    enter: () => type(0),
+    escape: () => cardTitle.blur(),
   });
-  onField(squareInput, SQUARE_LIMIT, "Squares", (text) => setSquareText(active, text));
+  cardTitle.enterKeyHint = "next";
 
-  squareInput.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.isComposing) return;
-    event.preventDefault();
-    step(event.shiftKey ? -1 : 1);
-  });
-
-  function step(by: number): void {
-    select((active + by + SQUARES) % SQUARES);
-    squareInput.focus();
-    squareInput.select();
-  }
-  get("previous").addEventListener("click", () => step(-1));
-  get("next").addEventListener("click", () => step(1));
-
-  freeInput.addEventListener("change", () => {
-    state.card.free = freeInput.checked;
-    if (state.card.free && !state.card.freeText) state.card.freeText = DEFAULT_FREE_TEXT;
-    state.marks[CENTER] = state.card.free;
-    // Selecting the center puts its wording in the square field, ready to change.
-    select(CENTER);
-    changed();
-    drawMarkOptions();
-  });
-
-  buttons.forEach((button, index) => {
-    button.addEventListener("click", () => {
-      if (mode === "mark") {
-        toggleMark(index);
-        return;
-      }
-      select(index);
-      squareInput.focus();
-      squareInput.select();
+  squares.forEach(({ text }, index) => {
+    makePlainText(text, {
+      limit: SQUARE_LIMIT,
+      changed(value) {
+        if (editing !== index) return;
+        if (state.card.free && index === CENTER) state.card.freeText = value;
+        else state.card.squares[index] = value;
+        fitSquare(index);
+        changed();
+      },
+      cut: () => say(`Squares can be up to ${SQUARE_LIMIT} characters, so the end was left off.`),
+      enter: (backwards) => step(index, backwards ? -1 : 1),
+      escape() {
+        stopTyping();
+        focusSquare(index);
+      },
+    });
+    text.addEventListener("blur", () => {
+      if (editing === index && document.activeElement !== text) stopTyping();
     });
   });
 
-  grid.addEventListener("keydown", (event) => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const column = active % SIZE;
-    const target = {
-      ArrowLeft: column > 0 ? active - 1 : active,
-      ArrowRight: column < SIZE - 1 ? active + 1 : active,
-      ArrowUp: active >= SIZE ? active - SIZE : active,
-      ArrowDown: active < SQUARES - SIZE ? active + SIZE : active,
-      Home: active - column,
-      End: active - column + SIZE - 1,
-    }[event.key];
-    if (target === undefined) return;
-    event.preventDefault();
-    select(target);
-    buttons[target].focus();
+  function pieceText(piece: Piece): string {
+    const text = piece.from === "square" ? state.card.squares[piece.index] : state.ideas[piece.index];
+    return text || (piece.from === "square" ? "" : "Idea");
+  }
+
+  /** Puts a piece down, dragged or not, and says what happened. */
+  function putDown(piece: Piece, target: Target): void {
+    const result = drop(state, piece, target);
+    if (!result) {
+      stopMoving();
+      say(target !== "tray" && !isMovable(state, target) ? "The free square stays where it is." : "Put back.");
+      return;
+    }
+    commit(result.state, result.message);
+  }
+
+  /** Picks up a square or idea for someone who isn't dragging. */
+  function pickUp(piece: Piece): void {
+    stopDragging();
+    stopTyping();
+    stopMoving();
+    carrying = piece;
+    draw();
+    if (piece.from === "square") focusSquare(piece.index);
+    else focusSquare(isMovable(state, active) ? active : 0);
+  }
+
+  function stopMoving(): void {
+    if (!carrying) return;
+    const { from, index } = carrying;
+    carrying = null;
+    if (from === "square") drawSquare(index);
+    else ideaList.children[index]?.removeAttribute("data-carried");
+    drawHint();
+  }
+
+  function cancelMoving(): void {
+    if (!carrying) return;
+    const { from, index } = carrying;
+    stopMoving();
+    say("Put back.");
+    if (from === "square") focusSquare(index);
+    else (ideaList.children[index] as HTMLElement | undefined)?.focus();
+  }
+
+  function putDownCarried(target: Target): void {
+    if (!carrying) return;
+    putDown(carrying, target);
+    if (target !== "tray") focusSquare(target);
+    else focusSquare(active);
+  }
+
+  function choose(index: number, point: { x: number; y: number } | null = null): void {
+    if (mode === "play") toggleMark(index);
+    else if (carrying) putDownCarried(index);
+    else type(index, point);
+  }
+
+  const squareAt = (target: EventTarget | null): number | null => {
+    const found = target instanceof Element ? target.closest<HTMLElement>(".bingo-square") : null;
+    return found && grid.contains(found) ? Number(found.dataset.square) : null;
+  };
+  const ideaAt = (target: EventTarget | null): number | null => {
+    const found = target instanceof Element ? target.closest<HTMLElement>(".bingo-idea") : null;
+    return found ? Number(found.dataset.idea) : null;
+  };
+
+  /** Pressing the empty part of a square being typed in must not end the typing. */
+  grid.addEventListener("mousedown", (event) => {
+    if (editing !== null && squareAt(event.target) === editing && event.target !== squares[editing].text) event.preventDefault();
+  });
+  grid.addEventListener("click", (event) => {
+    const index = squareAt(event.target);
+    if (index !== null && index !== editing) choose(index, event.detail ? { x: event.clientX, y: event.clientY } : null);
+  });
+  grid.addEventListener("focusin", (event) => {
+    const index = squareAt(event.target);
+    if (index !== null && index !== active) select(index);
   });
 
-  for (const button of modeButtons) {
-    button.addEventListener("click", () => {
-      mode = button.dataset.setMode as Mode;
+  function neighbor(index: number, key: string): Target | null {
+    const column = index % SIZE;
+    if (key === "ArrowDown" && index >= SQUARES - SIZE && carrying?.from === "square") return "tray";
+    return {
+      ArrowLeft: column > 0 ? index - 1 : index,
+      ArrowRight: column < SIZE - 1 ? index + 1 : index,
+      ArrowUp: index >= SIZE ? index - SIZE : index,
+      ArrowDown: index < SQUARES - SIZE ? index + SIZE : index,
+      Home: index - column,
+      End: index - column + SIZE - 1,
+    }[key] ?? null;
+  }
+
+  grid.addEventListener("keydown", (event) => {
+    if (editing !== null || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (mode === "edit" && event.key === " " && !carrying) {
+        if (isMovable(state, active)) pickUp({ from: "square", index: active });
+        else say("The free square stays where it is.");
+      } else choose(active);
+      return;
+    }
+    const target = neighbor(active, event.key);
+    if (target === null) return;
+    event.preventDefault();
+    if (target === "tray") tray.focus();
+    else focusSquare(target);
+  });
+
+  tray.addEventListener("keydown", (event) => {
+    if (event.target !== tray || !carrying) return;
+    if (event.key === "Enter" || event.key === " ") putDownCarried("tray");
+    else if (event.key === "ArrowUp") focusSquare(active);
+    else return;
+    event.preventDefault();
+  });
+  tray.addEventListener("click", (event) => {
+    if (carrying?.from === "square" && !(event.target as Element).closest(".bingo-add, #bingo-fill")) {
+      putDownCarried("tray");
+      return;
+    }
+    const index = ideaAt(event.target);
+    if (index === null) return;
+    if (carrying?.index === index) cancelMoving();
+    else pickUp({ from: "idea", index });
+  });
+  ideaList.addEventListener("keydown", (event) => {
+    const index = ideaAt(event.target);
+    if (index === null || event.altKey || event.ctrlKey || event.metaKey) return;
+    const last = state.ideas.length - 1;
+    const next = {
+      ArrowLeft: index - 1, ArrowUp: index - 1, ArrowRight: index + 1, ArrowDown: index + 1, Home: 0, End: last,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    (ideaList.children[index] as HTMLElement).tabIndex = -1;
+    activeIdea = Math.max(0, Math.min(last, next));
+    const idea = ideaList.children[activeIdea] as HTMLElement;
+    idea.tabIndex = 0;
+    idea.focus();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !carrying) return;
+    event.preventDefault();
+    cancelMoving();
+  });
+
+  get("move").addEventListener("click", () => pickUp({ from: "square", index: active }));
+  get("to-ideas").addEventListener("click", () => putDownCarried("tray"));
+  get("cancel-move").addEventListener("click", cancelMoving);
+  get("delete-idea").addEventListener("click", () => {
+    if (carrying?.from !== "idea") return;
+    const { index } = carrying;
+    commit({ ...state, ideas: state.ideas.filter((_, at) => at !== index) }, "Idea deleted.");
+    addInput.focus();
+  });
+
+  const stopDragging = enableDragging<Piece>(root, {
+    source(pressed) {
+      if (mode !== "edit" || shared !== null || carrying) return null;
+      const index = squareAt(pressed);
+      if (index !== null) {
+        return index !== editing && isMovable(state, index) ? { element: squares[index].square, item: { from: "square", index } } : null;
+      }
+      const idea = ideaAt(pressed);
+      return idea === null ? null : { element: ideaList.children[idea] as HTMLElement, item: { from: "idea", index: idea } };
+    },
+    target(under, piece) {
+      const index = squareAt(under);
+      if (index !== null) return isMovable(state, index) && !(piece.from === "square" && piece.index === index) ? squares[index].square : null;
+      return piece.from === "square" && tray.contains(under) ? tray : null;
+    },
+    lifted: stopTyping,
+    dropped: (piece, target) => putDown(piece, target === tray ? "tray" : Number(target.dataset.square)),
+  });
+
+  function showAddError(message: string): void {
+    addError.textContent = message;
+    if (message) addInput.setAttribute("aria-invalid", "true");
+    else addInput.removeAttribute("aria-invalid");
+  }
+
+  function add(source: string): boolean {
+    try {
+      const ideas = parseList(source, Math.max(0, IDEAS_LIMIT - state.ideas.length));
+      const next = addIdeas(state, ideas);
+      if (ideas.length === 1) {
+        replaceState(next);
+        say("Added to your ideas.");
+      } else commit(next, `Added ${ideas.length} ideas.`);
+      showAddError("");
+      return true;
+    } catch (error) {
+      if (!(error instanceof BingoError)) throw error;
+      showAddError(error.message);
+      return false;
+    }
+  }
+
+  get("add-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (addInput.value.trim() && add(addInput.value)) addInput.value = "";
+    addInput.focus();
+  });
+  addInput.addEventListener("paste", (event) => {
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    if (text.split(/[\r\n\u2028\u2029]+/).filter((line) => line.trim()).length < 2) return;
+    event.preventDefault();
+    add(text);
+  });
+  addInput.addEventListener("input", () => showAddError(""));
+
+  get("fill").addEventListener("click", () => {
+    try {
+      const { state: next, message } = fillEmpty(state);
+      commit(next, message);
+    } catch (error) {
+      if (!(error instanceof BingoError)) throw error;
+      say(error.message);
+    }
+  });
+
+  for (const made of modeButtons) {
+    made.addEventListener("click", () => {
+      if (mode === made.dataset.setMode) return;
+      stopMoving();
+      stopTyping();
+      mode = made.dataset.setMode as Mode;
+      root.removeAttribute("data-chosen");
       draw();
     });
   }
 
-  get("fill").addEventListener("click", () => {
-    listError.textContent = "";
-    listInput.removeAttribute("aria-invalid");
-    const room = state.card.free ? SQUARES - 1 : SQUARES;
-    let items: string[];
-    try {
-      items = parseList(listInput.value, room);
-    } catch (error) {
-      if (!(error instanceof BingoError)) throw error;
-      listError.textContent = error.message;
-      listInput.setAttribute("aria-invalid", "true");
-      listInput.focus();
-      return;
+  /** The browser's picker reports every shade on the way, so Undo returns to where the run began. */
+  function setColors(colors: CardColors): void {
+    if (sameColors(colors, state.card.colors)) return;
+    const before = beforeColor ?? state;
+    replaceState(setCard({ colors }));
+    beforeColor = before;
+    say("Colors changed.", () => replaceState(before));
+  }
+
+  get("sets").append(...COLOR_SETS.map(({ name, colors }) => {
+    const made = button("bingo-set");
+    made.title = name;
+    made.setAttribute("aria-label", name);
+    for (const color of [colors.background, colors.text, colors.marked]) {
+      const stripe = element("span", "");
+      stripe.style.backgroundColor = color;
+      made.append(stripe);
     }
-    const before = structuredClone(state);
-    const pasted = listInput.value;
-    const card = fillCard(state.card, items);
-    replaceState({ card, marks: startingMarks(card) });
-    listInput.value = "";
-    const blank = room - items.length;
-    say(blank ? `Filled ${items.length} ${items.length === 1 ? "square" : "squares"}. ${blank} still blank.` : "Filled the whole card.", () => {
-      replaceState(before);
-      listInput.value = pasted;
+    made.addEventListener("click", () => {
+      beforeColor = null;
+      setColors({ ...colors });
+      beforeColor = null;
     });
-  });
-  listInput.addEventListener("input", () => {
-    listError.textContent = "";
-    listInput.removeAttribute("aria-invalid");
-  });
+    return made;
+  }));
+  get("parts").append(...PARTS.map(({ part, name }) => {
+    const label = element("label", "bingo-part");
+    const input = document.createElement("input");
+    input.type = "color";
+    input.dataset.part = part;
+    input.addEventListener("input", () => {
+      const color = parseHex(input.value);
+      if (color) setColors({ ...state.card.colors, [part]: color });
+    });
+    input.addEventListener("change", () => {
+      beforeColor = null;
+    });
+    label.append(input, element("span", "", name));
+    return label;
+  }));
+
+  get("header").addEventListener("click", () => replaceState(setCard({ header: !state.card.header })));
+  get("free").addEventListener("click", () => replaceState(setFree(state, !state.card.free)));
+  get("shuffle").addEventListener("click", () => commit(shuffle(state), "Shuffled."));
 
   get("clear-marks").addEventListener("click", () => {
-    const before = structuredClone(state);
-    replaceState({ ...state, marks: startingMarks(state.card) });
-    say("Marks cleared.", () => replaceState(before));
-    buttons[active].focus();
+    commit({ ...state, marks: startingMarks(state.card) }, "Marks cleared.");
+    focusSquare(active);
   });
 
   undoButton.addEventListener("click", () => {
     undo?.();
-    buttons[active].focus({ preventScroll: true });
+    if (!statusText.textContent) say("Undone.");
+    squares[active].square.focus({ preventScroll: true });
   });
 
-  // --- Sharing and saving an image ---
-
-  get("share-link").addEventListener("click", async () => {
+  get("share").addEventListener("click", async () => {
     warn("");
     const withMarks = includeMarks.checked && hasOwnMarks(state);
     const url = home + encodeShare(state, withMarks);
@@ -409,7 +823,9 @@ export function mountBingo(): void {
     download.setAttribute("aria-disabled", "true");
     try {
       const { cardImage } = await import("./image");
-      const url = URL.createObjectURL(await cardImage(state));
+      await fontReady;
+      const size = IMAGE_SIZES.find((entry) => entry.id === imageSize.value) ?? IMAGE_SIZES[0];
+      const url = URL.createObjectURL(await cardImage(state, size, shownFont));
       const anchor = document.createElement("a");
       anchor.href = url;
       anchor.download = imageName(state.card.title);
@@ -423,18 +839,29 @@ export function mountBingo(): void {
     }
   });
 
-  // --- Moving between cards ---
-
+  /** Shows one of the visitor's own cards. There is nothing to play on a blank one. */
   function open(next: string, nextState: BingoState): void {
+    settle();
     shared = null;
     id = next;
     state = nextState;
     setUnsaved(false);
-    // There is nothing to mark on a blank card.
     if (isBlank(state)) mode = "edit";
-    active = 0;
     includeMarks.checked = false;
     draw();
+  }
+
+  /** Lets go of anything half done before another card takes the screen. */
+  function settle(): void {
+    stopDragging();
+    stopMoving();
+    stopTyping();
+    fonts.close();
+    beforeColor = null;
+    active = 0;
+    activeIdea = 0;
+    root!.removeAttribute("data-chosen");
+    showAddError("");
   }
 
   function openCurrent(): void {
@@ -443,23 +870,22 @@ export function mountBingo(): void {
     else open(newId(), blankState());
   }
 
-  picker.addEventListener("change", () => {
+  function openSaved(chosen: string): void {
+    if (chosen === id && shared === null) return;
     say("");
     warn("");
-    const chosen = picker.value;
     if (!isKept()) {
-      drawPicker();
       warn("This browser can't save this card, so switching would lose it. Copy a share link first, then reload the page.");
       return;
     }
     const card = storage.load(chosen);
     if (!card) {
-      drawPicker();
+      drawSaved();
       return;
     }
     storage.use(card.id);
     open(card.id, card.state);
-  });
+  }
 
   get("new").addEventListener("click", () => {
     say("");
@@ -470,11 +896,32 @@ export function mountBingo(): void {
     }
     mode = "edit";
     open(newId(), blankState());
-    titleInput.focus();
+    focusText(cardTitle);
   });
 
+  get("duplicate").addEventListener("click", () => {
+    say("");
+    warn("");
+    if (!isKept()) {
+      warn("This browser can't save cards, so there is no room for a copy.");
+      return;
+    }
+    const copy = structuredClone(state);
+    if (copy.card.title) copy.card.title = fieldText(`${clampText(copy.card.title, TITLE_LIMIT - 5)} copy`, TITLE_LIMIT);
+    const copyId = newId();
+    if (!storage.save(copyId, copy)) {
+      storage.remove(copyId);
+      warn("This browser has no room to save another card.");
+      return;
+    }
+    open(copyId, copy);
+    say("This is the copy. The first card is still in your list.");
+    if (mode === "edit") focusText(cardTitle);
+  });
+
+  /** Undo brings the card back with the date it had. */
   get("delete").addEventListener("click", () => {
-    const removed = { id, state, mode, blank: hasNothingToLose() };
+    const removed = { id, state, mode, blank: hasNothingToLose(), updated: unsaved ? Date.now() : storage.load(id)?.updated };
     storage.remove(id);
     warn("");
     openCurrent();
@@ -482,25 +929,32 @@ export function mountBingo(): void {
       say(`Deleted “${removed.state.card.title || "Untitled card"}”.`, () => {
         mode = removed.mode;
         open(removed.id, removed.state);
-        changed();
+        say("");
+        save(removed.updated);
+        drawSaved();
       });
     }
-    (mode === "edit" ? titleInput : buttons[active]).focus({ preventScroll: true });
+    if (mode === "edit") focusText(cardTitle);
+    else squares[active].square.focus({ preventScroll: true });
   });
 
+  /** The shared card stays one step back in history, with its own marks. */
   get("copy-card").addEventListener("click", () => {
     const copy = structuredClone(state);
-    // The shared card stays one step back in history, with its own marks.
     history.pushState(null, "", home);
     mode = "edit";
     open(newId(), copy);
     changed();
     say("This copy is yours. The shared card hasn't changed.");
-    titleInput.focus();
+    focusText(cardTitle);
   });
 
+  /**
+   * If the browser refuses the tool, everything on the page still works by hand.
+   * A page kept for the back button comes back with its tool still registered.
+   */
   registerTool(prefillTool((card) => {
-    const next = { card, marks: startingMarks(card) };
+    const next = freshState(card);
     const nextId = newId();
     const nothingToLose = hasNothingToLose();
     if (!isKept()) {
@@ -519,16 +973,14 @@ export function mountBingo(): void {
     say("An assistant filled in this card. Nothing has been shared.");
     return saved;
   })).then((remove) => {
-    // A page kept for the back button comes back with its tool still registered.
     window.addEventListener("pagehide", (event) => {
       if (!event.persisted) remove?.();
     });
-  }).catch(() => {
-    // The browser refused the tool. Everything on the page still works by hand.
-  });
+  }).catch(() => undefined);
 
+  /** Follows a change saved in another tab, unless this tab has something it couldn't store. */
   window.addEventListener("storage", (event) => {
-    // Another tab saved. Follow it, unless this tab has something it couldn't store.
+    if (!shared && storage.isCardKey(event.key)) drawSaved();
     if (unsaved) return;
     if (shared) {
       const marks = storage.isSharedKey(event.key) ? storage.sharedMarks(shared) : null;
@@ -537,16 +989,39 @@ export function mountBingo(): void {
     } else {
       const card = storage.isCardKey(event.key, id) ? storage.load(id) : null;
       if (!card) return;
+      stopDragging();
+      stopMoving();
+      beforeColor = null;
       state = card.state;
     }
     if (undo) say("");
     draw();
   });
 
-  // --- Start ---
+  get("mcp").addEventListener("click", () => {
+    get("dialog-status").textContent = "";
+    dialog.showModal();
+  });
+  get("dialog-close").addEventListener("click", () => dialog.close());
+  for (const made of dialog.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+    made.addEventListener("click", async () => {
+      const command = document.getElementById(made.dataset.copy!)!;
+      try {
+        await navigator.clipboard.writeText(command.textContent ?? "");
+        get("dialog-status").textContent = "Copied.";
+      } catch {
+        getSelection()?.selectAllChildren(command);
+        get("dialog-status").textContent = "This browser blocked copying. The command is selected, so copy it from there.";
+      }
+    });
+  }
 
   get<HTMLAnchorElement>("home").href = home;
 
+  /**
+   * Shows what the address asks for. When an unsaved card blocks a shared one, the entry is
+   * replaced, not pushed: a new entry each time would trap the Back button here.
+   */
   function route(): void {
     /** The visitor's own card is already on screen, and may not be stored. */
     const own = root!.hasAttribute("data-ready") && shared === null;
@@ -574,16 +1049,15 @@ export function mountBingo(): void {
       return;
     }
     if (own && !isKept()) {
-      // Replaced, not pushed: a new entry each time would trap the Back button here.
       history.replaceState(null, "", home);
       warn("This browser can't save your card, so opening the shared one here would lose it. Open that link in a new tab.");
       return;
     }
+    settle();
     setUnsaved(false);
     shared = location.hash;
-    state = { card: card.card, marks: storage.sharedMarks(shared) ?? card.marks };
-    mode = "mark";
-    active = 0;
+    state = { ...card, marks: storage.sharedMarks(shared) ?? card.marks };
+    mode = "play";
     includeMarks.checked = false;
     draw();
   }
@@ -592,13 +1066,13 @@ export function mountBingo(): void {
   route();
   root.setAttribute("data-ready", "");
   fitAll();
-  let width = buttons[0].clientWidth;
+  let width = grid.clientWidth;
   new ResizeObserver(() => {
-    if (buttons[0].clientWidth === width) return;
-    width = buttons[0].clientWidth;
+    if (grid.clientWidth === width) return;
+    width = grid.clientWidth;
     fitAll();
   }).observe(grid);
-  // Other weights and scripts arrive after the first measurement.
+  coarse.addEventListener("change", drawHint);
   void document.fonts.ready.then(fitAll);
   document.fonts.addEventListener("loadingdone", fitAll);
 }

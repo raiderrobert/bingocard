@@ -12,6 +12,7 @@ const SHARED_KEPT = 30;
 
 export interface SavedCard {
   id: string;
+  /** When it last changed, or 0 if that was never recorded. */
   updated: number;
   state: BingoState;
 }
@@ -46,19 +47,20 @@ export class BingoStorage {
     return (typeof id === "string" ? this.load(id) : null) ?? this.list()[0] ?? null;
   }
 
-  save(id: string, state: BingoState): boolean {
-    return this.write(CARD + id, { ...state, updated: Date.now() }) && this.write(CURRENT, id);
+  save(id: string, state: BingoState, updated = Date.now()): boolean {
+    return this.write(CARD + id, { ...state, updated }) && this.write(CURRENT, id);
   }
 
   use(id: string): void {
     this.write(CURRENT, id);
   }
 
+  /** Storage that throws never saved anything, so there is nothing to remove. */
   remove(id: string): void {
     try {
       this.storage?.removeItem(CARD + id);
     } catch {
-      // Nothing was saved, so there is nothing to remove.
+      return;
     }
   }
 
@@ -72,8 +74,9 @@ export class BingoStorage {
     return key === SHARED;
   }
 
-  isCardKey(key: string | null, id: string): boolean {
-    return key === CARD + id;
+  /** Whether a storage key holds this card, or any card when no id is given. */
+  isCardKey(key: string | null, id?: string): boolean {
+    return id === undefined ? key === null || key.startsWith(CARD) : key === CARD + id;
   }
 
   sharedMarks(hash: string): boolean[] | null {
