@@ -70,6 +70,8 @@ export function mountBingo(): void {
   let active = 0;
   let undo: (() => void) | null = null;
   let statusTimer = 0;
+  /** The last change on screen could not be stored. */
+  let unsaved = false;
 
   // --- Messages ---
 
@@ -90,11 +92,31 @@ export function mountBingo(): void {
 
   function save(): void {
     const saved = shared ? storage.saveSharedMarks(shared, state.marks) : storage.save(id, state);
+    setUnsaved(!saved);
     if (!saved) {
       warn(shared
         ? "This browser isn't saving your marks, so they will be gone when you leave."
         : "This browser isn't saving your card. Copy a share link before you leave.");
     }
+  }
+
+  function setUnsaved(value: boolean): void {
+    unsaved = value;
+    if (value) window.addEventListener("beforeunload", confirmLeaving);
+    else window.removeEventListener("beforeunload", confirmLeaving);
+  }
+
+  function confirmLeaving(event: BeforeUnloadEvent): void {
+    if (!isKept()) event.preventDefault();
+  }
+
+  function hasNothingToLose(): boolean {
+    return shared !== null || (isBlank(state) && !hasOwnMarks(state));
+  }
+
+  /** Every way of replacing the card on screen must check this first, or an unsaved card is gone. */
+  function isKept(): boolean {
+    return hasNothingToLose() || storage.holds(id, state) || storage.save(id, state) || storage.holds(id, state);
   }
 
   // --- Drawing ---
@@ -110,14 +132,17 @@ export function mountBingo(): void {
     const height = row - parseFloat(styles.paddingTop) - parseFloat(styles.paddingBottom);
     if (!pen || !text || !(width > 0) || !(height > 0)) return;
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
-    const min = Math.round((width < 90 ? 11 : 13) * rem);
+    const narrow = width < 90;
+    const min = Math.round((narrow ? 11 : 13) * rem);
+    const wordMin = Math.round((narrow ? 9 : 11) * rem);
     const max = Math.max(min, Math.round(Math.min(23, width * 0.21) * rem));
-    const { size } = fitText(text, { width: width - 1, height, max, min, lineHeight: 1.16, keepWords: min }, (part, px) => {
+    const { size, broken } = fitText(text, { width, height, max, min, lineHeight: 1.16, wordMin, brokenMax: min }, (part, px) => {
       pen.font = `600 ${px}px ${styles.fontFamily}`;
       return pen.measureText(part).width;
     });
     // At the smallest size the row grows instead, so text is never cut off.
     button.style.setProperty("--text-size", `${size}px`);
+    button.toggleAttribute("data-broken", broken);
   }
 
   function fitAll(): void {
@@ -404,6 +429,9 @@ export function mountBingo(): void {
     shared = null;
     id = next;
     state = nextState;
+    setUnsaved(false);
+    // There is nothing to mark on a blank card.
+    if (isBlank(state)) mode = "edit";
     active = 0;
     includeMarks.checked = false;
     draw();
@@ -415,15 +443,16 @@ export function mountBingo(): void {
     else open(newId(), blankState());
   }
 
-  /** Replacing the card on screen is only safe once it is stored. */
-  function isKept(): boolean {
-    return shared !== null || isBlank(state) || storage.save(id, state);
-  }
-
   picker.addEventListener("change", () => {
     say("");
     warn("");
-    const card = storage.load(picker.value);
+    const chosen = picker.value;
+    if (!isKept()) {
+      drawPicker();
+      warn("This browser can't save this card, so switching would lose it. Copy a share link first, then reload the page.");
+      return;
+    }
+    const card = storage.load(chosen);
     if (!card) {
       drawPicker();
       return;
@@ -445,18 +474,18 @@ export function mountBingo(): void {
   });
 
   get("delete").addEventListener("click", () => {
-    const removed = { id, state };
-    const wasSaved = storage.load(id) !== null;
+    const removed = { id, state, mode, blank: hasNothingToLose() };
     storage.remove(id);
     warn("");
     openCurrent();
-    if (wasSaved) {
+    if (!removed.blank) {
       say(`Deleted “${removed.state.card.title || "Untitled card"}”.`, () => {
+        mode = removed.mode;
         open(removed.id, removed.state);
         changed();
       });
     }
-    titleInput.focus({ preventScroll: true });
+    (mode === "edit" ? titleInput : buttons[active]).focus({ preventScroll: true });
   });
 
   get("copy-card").addEventListener("click", () => {
@@ -473,7 +502,7 @@ export function mountBingo(): void {
   registerTool(prefillTool((card) => {
     const next = { card, marks: startingMarks(card) };
     const nextId = newId();
-    const nothingToLose = shared !== null || isBlank(state);
+    const nothingToLose = hasNothingToLose();
     if (!isKept()) {
       throw new BingoError("Nothing was changed. This browser can't save cards, so a new one would replace the card on screen.");
     }
@@ -486,6 +515,7 @@ export function mountBingo(): void {
     mode = "edit";
     warn(saved ? "" : "This browser isn't saving your card. Copy a share link before you leave.");
     open(nextId, next);
+    setUnsaved(!saved);
     say("An assistant filled in this card. Nothing has been shared.");
     return saved;
   })).then((remove) => {
@@ -498,10 +528,18 @@ export function mountBingo(): void {
   });
 
   window.addEventListener("storage", (event) => {
-    if (shared || !storage.isCardKey(event.key, id)) return;
-    const card = storage.load(id);
-    if (!card) return;
-    state = card.state;
+    // Another tab saved. Follow it, unless this tab has something it couldn't store.
+    if (unsaved) return;
+    if (shared) {
+      const marks = storage.isSharedKey(event.key) ? storage.sharedMarks(shared) : null;
+      if (!marks || marks.every((marked, index) => marked === state.marks[index])) return;
+      state.marks = marks;
+    } else {
+      const card = storage.isCardKey(event.key, id) ? storage.load(id) : null;
+      if (!card) return;
+      state = card.state;
+    }
+    if (undo) say("");
     draw();
   });
 
@@ -510,28 +548,44 @@ export function mountBingo(): void {
   get<HTMLAnchorElement>("home").href = home;
 
   function route(): void {
-    say("");
-    warn("");
+    /** The visitor's own card is already on screen, and may not be stored. */
+    const own = root!.hasAttribute("data-ready") && shared === null;
     if (!isShareHash(location.hash)) {
-      if (mode === "mark" && shared) mode = "edit";
+      if (own) return;
+      say("");
+      warn("");
+      mode = "edit";
       openCurrent();
       return;
     }
+    say("");
+    warn("");
+    let card: BingoState;
     try {
-      const card = decodeShare(location.hash);
-      shared = location.hash;
-      state = { card: card.card, marks: storage.sharedMarks(shared) ?? card.marks };
-      mode = "mark";
-      active = 0;
-      includeMarks.checked = false;
-      draw();
+      card = decodeShare(location.hash);
     } catch (error) {
       if (!(error instanceof BingoError)) throw error;
       history.replaceState(null, "", home);
-      mode = "edit";
-      openCurrent();
+      if (!own) {
+        mode = "edit";
+        openCurrent();
+      }
       warn(error.message);
+      return;
     }
+    if (own && !isKept()) {
+      // The link stays one step back in history.
+      history.pushState(null, "", home);
+      warn("This browser can't save your card, so opening the shared one here would lose it. Open that link in a new tab.");
+      return;
+    }
+    setUnsaved(false);
+    shared = location.hash;
+    state = { card: card.card, marks: storage.sharedMarks(shared) ?? card.marks };
+    mode = "mark";
+    active = 0;
+    includeMarks.checked = false;
+    draw();
   }
 
   window.addEventListener("popstate", route);

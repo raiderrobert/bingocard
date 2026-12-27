@@ -6,6 +6,8 @@ const MARGIN = 100;
 const CELL = (WIDTH - MARGIN * 2) / SIZE;
 const PADDING = 24;
 const LINE = 1.16;
+/** The strip along the bottom of a square that holds the check. */
+const CHECK = 60;
 
 export interface ImageStyle {
   paper: string;
@@ -52,7 +54,7 @@ export async function drawCard(state: BingoState, style = readImageStyle()): Pro
   };
 
   const title = card.title
-    ? fitText(card.title, { width: WIDTH - MARGIN * 2, height: 400, max: 132, min: 72, lineHeight: 1.08, keepWords: 84, maxLines: 3 }, measureWith(titleFont))
+    ? fitText(card.title, { width: WIDTH - MARGIN * 2, height: 400, max: 132, min: 72, lineHeight: 1.08, wordMin: 72, brokenMax: 84, maxLines: 3 }, measureWith(titleFont))
     : null;
   const titleHeight = title ? title.lines.length * title.size * 1.08 : 0;
   const gridTop = title ? MARGIN + titleHeight + 56 : MARGIN;
@@ -90,12 +92,14 @@ export async function drawCard(state: BingoState, style = readImageStyle()): Pro
       ctx.stroke();
     }
     if (!text) return;
-    // The strip along the bottom belongs to the check, so text is the same size marked or not.
-    const height = CELL - PADDING * 2 - 28;
-    const fit = fitText(text, { width: CELL - PADDING * 2, height, max: 62, min: 22, lineHeight: LINE, keepWords: 36 }, measureWith(squareFont));
+    // Text is the same size marked or not, and moves up to make room for a check.
+    const height = CELL - PADDING - CHECK;
+    const fit = fitText(text, { width: CELL - PADDING * 2, height, max: 62, min: 20, lineHeight: LINE, wordMin: 20, brokenMax: 36 }, measureWith(squareFont));
     ctx.fillStyle = marks[index] ? style.paper : style.ink;
     ctx.font = squareFont(fit.size);
-    writeLines(fit.lines, x + CELL / 2, y + (CELL - fit.lines.length * fit.size * LINE) / 2, fit.size, LINE, directionOf(text));
+    const space = height - fit.lines.length * fit.size * LINE;
+    const top = marks[index] ? y + PADDING + space / 2 : y + (CELL - height + space) / 2;
+    writeLines(fit.lines, x + CELL / 2, top, fit.size, LINE, directionOf(text));
   });
 
   ctx.strokeStyle = style.ink;

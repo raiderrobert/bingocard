@@ -209,28 +209,38 @@ export function isMarks(value: unknown): value is boolean[] {
 
 export type Measure = (text: string, size: number) => number;
 
-/** Wraps at spaces, and inside a word only when the word alone is wider than the line. */
+const DASH = "\\-\u2010\u2013\u2014";
+const CJK = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}";
+/** A CJK character with its punctuation, or a run of anything else up to and including a dash. */
+const UNBROKEN = new RegExp(`[\\p{Ps}\\p{Pi}]*[${CJK}][\\p{M}\\p{Pe}\\p{Pf}\\p{Po}ー]*|[${DASH}]*[^${CJK}${DASH}]+[${DASH}]*|[${DASH}]+`, "gu");
+
+/**
+ * Wraps where text normally may: at spaces, after a dash and between CJK characters.
+ * Breaks inside a word, and says so, only when the word alone is wider than the line.
+ */
 export function wrapText(text: string, width: number, size: number, measure: Measure): { lines: string[]; broken: boolean } {
   const lines: string[] = [];
   let broken = false;
   let line = "";
   for (const word of text.split(" ").filter(Boolean)) {
-    const joined = line ? `${line} ${word}` : word;
-    if (measure(joined, size) <= width) {
-      line = joined;
-      continue;
-    }
-    if (line) lines.push(line);
-    line = word;
-    if (measure(word, size) <= width) continue;
-    broken = true;
-    line = "";
-    for (const part of graphemes(word)) {
-      if (line && measure(line + part, size) > width) {
-        lines.push(line);
-        line = part;
-      } else line += part;
-    }
+    (word.match(UNBROKEN) ?? [word]).forEach((part, index) => {
+      const joined = line + (line && index === 0 ? " " : "") + part;
+      if (measure(joined, size) <= width) {
+        line = joined;
+        return;
+      }
+      if (line) lines.push(line);
+      line = part;
+      if (measure(part, size) <= width) return;
+      broken = true;
+      line = "";
+      for (const character of graphemes(part)) {
+        if (line && measure(line + character, size) > width) {
+          lines.push(line);
+          line = character;
+        } else line += character;
+      }
+    });
   }
   if (line) lines.push(line);
   return { lines, broken };
@@ -240,22 +250,41 @@ export interface FitOptions {
   width: number;
   height: number;
   max: number;
+  /** The smallest size used to fit the height. Text that still doesn't fit runs taller. */
   min: number;
   lineHeight: number;
-  /** Words stay whole down to this size; below it, breaking a word beats shrinking everything. */
-  keepWords: number;
+  /** The smallest size used to keep a long word whole. */
+  wordMin: number;
+  /** The largest size for text with a word that can't be kept whole. */
+  brokenMax: number;
   maxLines?: number;
 }
 
-/** The largest size, in whole steps, at which the text fits the box. Falls back to the smallest. */
-export function fitText(text: string, options: FitOptions, measure: Measure): { size: number; lines: string[] } {
-  const { width, height, max, min, lineHeight, keepWords, maxLines = Infinity } = options;
-  for (let size = max; size > min; size -= 1) {
-    const { lines, broken } = wrapText(text, width, size, measure);
-    if (broken && size > keepWords) continue;
-    if (lines.length <= maxLines && lines.length * size * lineHeight <= height) return { size, lines };
+export interface Fit {
+  size: number;
+  lines: string[];
+  /** Whether a word had to be split. */
+  broken: boolean;
+}
+
+/** The largest size, in whole steps, that fits the box with every word whole. Splits a word only as a last resort. */
+export function fitText(text: string, options: FitOptions, measure: Measure): Fit {
+  const { width, height, max, min, lineHeight, wordMin, brokenMax, maxLines = Infinity } = options;
+  const at = (size: number): Fit => ({ size, ...wrapText(text, width, size, measure) });
+  const fits = ({ size, lines }: Fit) => lines.length <= maxLines && lines.length * size * lineHeight <= height;
+  for (let size = max; size >= min; size -= 1) {
+    const fit = at(size);
+    if (!fit.broken && fits(fit)) return fit;
   }
-  return { size: min, lines: wrapText(text, width, min, measure).lines };
+  for (let size = min; size >= wordMin; size -= 1) {
+    const fit = at(size);
+    if (!fit.broken) return fit;
+  }
+  for (let size = brokenMax; size > min; size -= 1) {
+    const fit = at(size);
+    if (fits(fit)) return fit;
+  }
+  return at(min);
 }
 
 export function imageName(title: string): string {

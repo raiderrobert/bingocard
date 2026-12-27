@@ -62,6 +62,16 @@ export class BingoStorage {
     }
   }
 
+  /** Whether the stored copy of a card matches the given one. */
+  holds(id: string, state: BingoState): boolean {
+    const saved = this.load(id);
+    return saved !== null && JSON.stringify(saved.state) === JSON.stringify(parseState(state));
+  }
+
+  isSharedKey(key: string | null): boolean {
+    return key === SHARED;
+  }
+
   isCardKey(key: string | null, id: string): boolean {
     return key === CARD + id;
   }

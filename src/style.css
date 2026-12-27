@@ -324,8 +324,13 @@ h1 {
 .bingo-text {
     min-width: 0;
     max-width: 100%;
+    /* The text is sized so that words fit whole. */
+    hyphens: manual;
+}
+
+/* Set when a word can't fit even at the smallest size. */
+.bingo-square[data-broken] .bingo-text {
     overflow-wrap: anywhere;
-    hyphens: auto;
 }
 
 @media (hover: hover) {
@@ -363,11 +368,18 @@ h1 {
     outline-offset: -3px;
 }
 
+/* No one color stands out on both light and green squares. */
+.bingo[data-mode="edit"] .bingo-square[aria-current][data-marked] {
+    outline-color: var(--paper);
+}
+
 .bingo-square:focus-visible,
 .bingo[data-mode="edit"] .bingo-square[aria-current]:focus-visible {
     z-index: 2;
-    outline: 3px solid var(--vermilion);
-    outline-offset: 2px;
+    /* A light ring inside a dark one shows against any neighbor. */
+    outline: 3px solid var(--ink);
+    outline-offset: 3px;
+    box-shadow: 0 0 0 3px var(--paper);
 }
 
 .bingo-panel,
@@ -589,6 +601,6 @@ h1 {
     }
 
     .bingo-square {
-        padding: 12px 3px;
+        padding: 12px 2px;
     }
 }

@@ -137,7 +137,7 @@ describe("saved cards", () => {
 describe("text fitting", () => {
   // Every character half as wide as it is tall.
   const measure = (text: string, size: number) => graphemes(text).length * size * 0.5;
-  const box = { width: 100, height: 100, max: 40, min: 8, lineHeight: 1.2, keepWords: 12 };
+  const box = { width: 100, height: 100, max: 40, min: 10, lineHeight: 1.2, wordMin: 7, brokenMax: 10 };
 
   it("keeps words whole and every line inside the box", () => {
     const text = "Someone says they will be five minutes";
@@ -147,12 +147,25 @@ describe("text fitting", () => {
     for (const line of lines) expect(measure(line, size)).toBeLessThanOrEqual(100);
   });
 
-  it("shrinks for longer text and loses nothing when a word can't fit", () => {
+  it("shrinks before it splits a word, past the usual smallest size if that saves it", () => {
     expect(fitText("Tea", box, measure).size).toBe(40);
+    expect(fitText("Shakespeare retires", box, measure)).toMatchObject({ size: 18, broken: false });
+    // 25 letters fit at 8, below min but not below wordMin.
+    expect(fitText("x".repeat(25), box, measure)).toMatchObject({ size: 8, broken: false });
+  });
+
+  it("splits a word that can't fit, and loses nothing", () => {
     const word = "x".repeat(60);
-    const { lines } = fitText(word, box, measure);
-    expect(lines.length).toBeGreaterThan(1);
-    expect(lines.join("")).toBe(word);
-    expect(wrapText("雨".repeat(30), 100, 20, measure).lines.join("")).toBe("雨".repeat(30));
+    const fit = fitText(word, box, measure);
+    expect(fit).toMatchObject({ size: 10, broken: true });
+    expect(fit.lines.join("")).toBe(word);
+  });
+
+  it("wraps after dashes and between CJK characters without calling it a split", () => {
+    expect(wrapText("mother-in-law", 100, 20, measure)).toEqual({ lines: ["mother-in-", "law"], broken: false });
+    expect(wrapText("at -5", 30, 20, measure)).toEqual({ lines: ["at", "-5"], broken: false });
+    const rain = wrapText("雨".repeat(30), 100, 20, measure);
+    expect(rain).toEqual({ lines: ["雨".repeat(10), "雨".repeat(10), "雨".repeat(10)], broken: false });
+    expect(wrapText("雨。雨", 20, 20, measure).lines).toEqual(["雨。", "雨"]);
   });
 });
