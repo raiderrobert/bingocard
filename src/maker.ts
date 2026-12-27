@@ -574,8 +574,8 @@ export function mountBingo(): void {
       return;
     }
     if (own && !isKept()) {
-      // The link stays one step back in history.
-      history.pushState(null, "", home);
+      // Replaced, not pushed: a new entry each time would trap the Back button here.
+      history.replaceState(null, "", home);
       warn("This browser can't save your card, so opening the shared one here would lose it. Open that link in a new tab.");
       return;
     }

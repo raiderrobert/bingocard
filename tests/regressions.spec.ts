@@ -55,6 +55,21 @@ test.describe("a card the browser can't save", () => {
     await expect(cardTitle(page)).toHaveText("Changed copy");
   });
 
+  test("doesn't trap the Back button on the shared link", async ({ page }) => {
+    page.on("dialog", (dialog) => dialog.accept());
+    await page.goto("/bingo/favicon.svg");
+    await openBingo(page, `/bingo/${hashFor("Shared")}`);
+    await blockSaving(page);
+    await page.getByRole("button", { name: "Make my own copy" }).click();
+    await titleField(page).fill("Changed copy");
+    const back = () => page.evaluate(() => { setTimeout(() => history.back()); });
+    await back();
+    await expect(alert(page)).toContainText("opening the shared one here would lose it");
+    await expect(cardTitle(page)).toHaveText("Changed copy");
+    await back();
+    await page.waitForURL("**/favicon.svg", { timeout: 5000 });
+  });
+
   test("can be brought back after deleting it", async ({ page }) => {
     await openUnsaved(page);
     await page.getByRole("button", { name: "Delete this card" }).click();
