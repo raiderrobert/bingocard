@@ -134,7 +134,7 @@ export function mountBingo(): void {
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
     const narrow = width < 90;
     const min = Math.round((narrow ? 11 : 13) * rem);
-    const wordMin = Math.round((narrow ? 9 : 11) * rem);
+    const wordMin = Math.round((narrow ? 10 : 11) * rem);
     const max = Math.max(min, Math.round(Math.min(23, width * 0.21) * rem));
     const { size, broken } = fitText(text, { width, height, max, min, lineHeight: 1.16, wordMin, brokenMax: min }, (part, px) => {
       pen.font = `600 ${px}px ${styles.fontFamily}`;

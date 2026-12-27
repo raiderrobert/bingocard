@@ -197,8 +197,12 @@ test("ordinary words stay whole on the card and in the image", async ({ page }) 
     };
   });
   await openBingo(page);
-  // Too long for a square on the narrowest phones.
-  const labels = page.viewportSize()!.width >= 390 ? [...ordinary, "Congratulations everybody"] : ordinary;
+  // The longest words don't fit the narrowest squares at the smallest size, and may split there.
+  const { width } = page.viewportSize()!;
+  const labels = [
+    ...ordinary.filter((label) => width >= 390 || !label.includes("Shakespeare")),
+    ...(width >= 768 ? ["Congratulations everybody"] : []),
+  ];
   await pasteList(page, labels);
   await page.evaluate(() => document.fonts.ready);
   const split = await page.locator(".bingo-text").evaluateAll((labels) => labels.flatMap((label) => {

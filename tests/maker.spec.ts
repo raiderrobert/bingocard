@@ -241,7 +241,7 @@ test("long labels stay whole and readable inside their squares", async ({ page }
     };
   }));
   for (const entry of report) {
-    expect(entry.size).toBeGreaterThanOrEqual(9);
+    expect(entry.size).toBeGreaterThanOrEqual(10);
     expect(entry).toMatchObject({ inside: true, touch: true });
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
