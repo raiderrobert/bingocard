@@ -14,7 +14,8 @@
     "test": "vitest run",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "fonts": "node scripts/update-fonts.mjs"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
