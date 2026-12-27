@@ -44,13 +44,14 @@ describe("cardFromTool", () => {
 });
 
 describe("prefillTool", () => {
+  const context = { signal: new AbortController().signal };
   it("checks input before filling, and doesn't repeat the card's text", () => {
     const fill = vi.fn(() => true);
     const tool = prefillTool(fill);
     expect(tool).toMatchObject({ name: "prefill_bingo_card", inputSchema: PREFILL_SCHEMA });
-    expect(JSON.parse(tool.execute({ title: "T", squares: [] }) as string)).toEqual({ ok: false, error: expect.stringContaining("squares has 0 items") });
+    expect(JSON.parse(tool.execute({ title: "T", squares: [] }, context) as string)).toEqual({ ok: false, error: expect.stringContaining("squares has 0 items") });
     expect(fill).not.toHaveBeenCalled();
-    const reply = tool.execute({ title: "Secret", squares: items(24) }) as string;
+    const reply = tool.execute({ title: "Secret", squares: items(24) }, context) as string;
     expect(JSON.parse(reply)).toMatchObject({ ok: true, saved: true, free_center: true });
     expect(reply).not.toMatch(/Secret|Item/);
     expect(fill).toHaveBeenCalledOnce();
