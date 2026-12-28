@@ -1098,7 +1098,7 @@ export function mountBingo(): void {
     say("");
     warn("");
     if (!isKept()) {
-      warnBlocked("This browser can't save this card, so switching would lose it. Copy a share link first, then reload the page.");
+      warnBlocked("This browser can't save this card, so switching cards would lose it. Copy a share link first, then reload the page.");
       return;
     }
     const card = storage.load(chosen);
@@ -1272,6 +1272,17 @@ export function mountBingo(): void {
     if (!unsaved) say("Kept.");
     squares[active].square.focus({ preventScroll: true });
   });
+
+  /** Keeps each part of a command in one piece where it fits, and breaks a longer one after its "=". */
+  for (const command of dialog.querySelectorAll("code")) {
+    const wrap = (...content: (string | Node)[]) => {
+      const part = document.createElement("span");
+      part.append(...content);
+      return part;
+    };
+    const words = command.textContent!.split(" ").map((word) => wrap(...word.replace("=--", "= --").split(" ").map((piece) => wrap(piece))));
+    command.replaceChildren(...words.flatMap((word, index) => index ? [" ", word] : [word]));
+  }
 
   get("mcp").addEventListener("click", () => {
     get("dialog-status").textContent = "";
