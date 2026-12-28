@@ -1017,6 +1017,11 @@ h1 {
     overflow-wrap: anywhere;
 }
 
+.bingo-command code span {
+    display: inline-block;
+    max-width: 100%;
+}
+
 .bingo-command .button {
     flex: none;
 }
@@ -1059,6 +1064,10 @@ h1 {
 
     .bingo-square {
         padding: 12px 2px;
+    }
+
+    .bingo-dialog {
+        padding: 1rem;
     }
 
     .bingo-command {

@@ -67,16 +67,17 @@ Marks are a bitmask. Cards with the original look still get version 1 links.
 
 In browsers with [WebMCP](https://developer.chrome.com/docs/ai/webmcp), the page offers one tool, `prefill_bingo_card`. It runs in the page, puts a new card in the editor, and keeps the cards you already have. It doesn't share or send anything. Other browsers skip it.
 
-To use it from Claude Code or Codex, give your assistant a Chrome window it can control:
+To use it from Claude Code, Codex or Pi, pick the command for your assistant and run it once in a terminal. It adds Google's Chrome DevTools MCP server and needs Google Chrome and Node.js:
 
 ```sh
 claude mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP
 codex mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP
+pi mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP
 ```
 
-The Claude Code command has been tried against the live page. The Codex one has not.
+The Claude Code command has been tried against the live page. The Codex and Pi ones have not.
 
-Start a new session and ask: "Open https://robertroskam.com/bingo/ and use the page's tool to make a bingo card about office life." It opens its own Chrome window. The card is saved there, so share or download it from that window. Your assistant can see what's in that window. The MCP button on the page shows the same steps.
+Then start a new session and ask: "Open https://robertroskam.com/bingo/ and use the page's tool to make a bingo card about office life." Your assistant opens a separate Chrome window and can see anything in it. The card is saved only in that window, so share or download it from there. The MCP button on the page shows the same steps.
 
 WebMCP is a Chrome origin trial. Without a trial token for the site, turn on `chrome://flags/#enable-webmcp-testing` or start Chrome with `--enable-features=WebMCP`.
 

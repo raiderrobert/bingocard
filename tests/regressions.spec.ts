@@ -23,7 +23,7 @@ test.describe("a card the browser can't save", () => {
   test("isn't lost by picking another card", async ({ page }) => {
     await openUnsaved(page);
     await savedCard(page, "Stored").click();
-    await expect(alert(page)).toContainText("switching would lose it");
+    await expect(alert(page)).toHaveText("This browser can't save this card, so switching cards would lose it. Copy a share link first, then reload the page.");
     await expect(cardTitle(page)).toHaveText("Only copy");
     await expect(page.locator(".bingo-saved-card[aria-current]")).toContainText("Only copyNot saved");
   });

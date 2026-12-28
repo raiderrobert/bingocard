@@ -117,7 +117,7 @@
                       <label for="bingo-link">Share link</label>
                       <input class="input" id="bingo-link" type="text" readonly />
                   </div>
-                  <p class="bingo-note">The link holds the whole card, so anyone who has it can read it. Later changes need a new link. Your ideas aren't in it. Nothing you type is sent to this site.</p>
+                  <p class="bingo-note">The link holds the whole card, so anyone with it can read it. Later changes need a new link. The Ideas tray isn't included, and nothing you type is sent to this site.</p>
               </div>
 
               <button type="button" class="button button-outline" id="bingo-mcp" aria-haspopup="dialog">MCP</button>
@@ -132,7 +132,8 @@
 
       <dialog class="bingo-dialog" id="bingo-dialog" aria-labelledby="bingo-dialog-title">
           <h2 class="bingo-heading" id="bingo-dialog-title">Let your AI assistant fill in a card</h2>
-          <p>This page has a tool for it, using WebMCP, which is new and experimental. Your assistant needs a Chrome window it can control.</p>
+          <p>Your assistant can open this page and build a card directly. This uses WebMCP, an experimental way for a web page to offer tools to an assistant.</p>
+          <p>Pick the command for your assistant and run it once in a terminal. It adds Google's Chrome DevTools MCP server and needs Google Chrome and Node.js.</p>
           <h3 class="bingo-label" id="bingo-claude-label">Claude Code</h3>
           <div class="bingo-command">
               <code id="bingo-claude">claude mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP</code>
@@ -143,8 +144,13 @@
               <code id="bingo-codex">codex mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP</code>
               <button type="button" class="button button-outline" data-copy="bingo-codex" aria-label="Copy Codex command">Copy</button>
           </div>
-          <p>Start a new session and ask: <q>Open https://robertroskam.com/bingo/ and use the page's tool to make a bingo card about office life.</q></p>
-          <p>It opens its own Chrome window. The card is saved there, so share or download it from that window. Your assistant can see what's in that window.</p>
+          <h3 class="bingo-label" id="bingo-pi-label">Pi</h3>
+          <div class="bingo-command">
+              <code id="bingo-pi">pi mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP</code>
+              <button type="button" class="button button-outline" data-copy="bingo-pi" aria-label="Copy Pi command">Copy</button>
+          </div>
+          <p>Then start a new session and ask: <q>Open https://robertroskam.com/bingo/ and use the page's tool to make a bingo card about office life.</q></p>
+          <p>Your assistant opens a separate Chrome window and can see anything in it. The card is saved only in that window, so share or download it from there.</p>
           <p><a href="https://developer.chrome.com/docs/ai/webmcp">More about WebMCP</a></p>
           <p class="bingo-note" id="bingo-dialog-status" role="status"></p>
           <button type="button" class="button" id="bingo-dialog-close">Close</button>

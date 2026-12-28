@@ -249,6 +249,8 @@ test("the MCP instructions open, copy and close", async ({ page }) => {
   await expect(dialog.getByRole("status")).toHaveText("Copied.");
   await dialog.getByRole("button", { name: "Copy Codex command", exact: true }).click();
   expect(await copied()).toMatch(/^codex mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest /);
+  await dialog.getByRole("button", { name: "Copy Pi command", exact: true }).click();
+  expect(await copied()).toBe("pi mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP");
   const box = (await dialog.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
@@ -256,6 +258,53 @@ test("the MCP instructions open, copy and close", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(opener).toBeFocused();
+});
+
+test("MCP commands wrap between flags, and a short phone can scroll to Close", async ({ page }) => {
+  await stubClipboard(page, false);
+  await page.setViewportSize({ width: 320, height: 480 });
+  await openBingo(page);
+  await page.getByRole("button", { name: "MCP" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { level: 3 })).toHaveText(["Claude Code", "Codex", "Pi"]);
+  const lines = await dialog.locator("code").evaluateAll((commands) => commands.map((command) => {
+    const found: string[] = [];
+    const walker = document.createTreeWalker(command, NodeFilter.SHOW_TEXT);
+    let bottom = -Infinity;
+    while (walker.nextNode()) {
+      const text = walker.currentNode;
+      for (let at = 0; at < text.textContent!.length; at++) {
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, at + 1);
+        const box = range.getBoundingClientRect();
+        if (box.width && box.top > bottom - 4) {
+          found.push("");
+          bottom = box.bottom;
+        }
+        if (found.length) found[found.length - 1] += text.textContent![at];
+      }
+    }
+    return found.map((line) => line.trim());
+  }));
+  for (const command of lines) {
+    expect(command.slice(-3)).toEqual(["--categoryExperimentalWebmcp", "--chromeArg=", "--enable-features=WebMCP"]);
+    expect(command.slice(0, -3).join(" ")).toMatch(/^\w+ mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest$/);
+  }
+  expect(await dialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+
+  await dialog.getByRole("button", { name: "Copy Pi command" }).click();
+  await expect(dialog.getByRole("status")).toContainText("The command is selected");
+  expect(await page.evaluate(() => getSelection()!.toString())).toBe("pi mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP");
+
+  const close = dialog.getByRole("button", { name: "Close" });
+  await dialog.evaluate((element) => { element.scrollTop = 0; });
+  await expect(close).not.toBeInViewport();
+  await dialog.hover();
+  await page.mouse.wheel(0, 5000);
+  await expect(close).toBeInViewport({ ratio: 1 });
+  await close.click();
+  await expect(dialog).toBeHidden();
 });
 
 test("rings stand out on any card color", async ({ page }) => {
