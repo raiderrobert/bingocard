@@ -2,13 +2,12 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <!-- Cards are private: only this site's own files may load or be contacted, even if a host injects a script. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light only" />
-    <meta name="referrer" content="strict-origin" />
+    <meta name="referrer" content="no-referrer" />
     <title>Bingo card maker</title>
-    <meta name="description" content="Make a 5×5 bingo card, share it with a link, mark it off and save it as an image. Free, with no account." />
+    <meta name="description" content="Make a bingo card by typing on it and dragging squares around. Share it with a link, play it and save it as an image. Free, with no account." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
@@ -19,15 +18,49 @@
       <noscript><p class="bingo-noscript">The card maker needs JavaScript to run.</p></noscript>
 
       <div class="bingo" id="bingo" data-mode="edit">
-          <section class="bingo-card" aria-labelledby="bingo-card-title">
-              <h2 class="bingo-title" id="bingo-card-title" dir="auto"></h2>
-              <p class="sr-only" id="bingo-keys">Use the arrow keys to move between squares.</p>
-              <div class="bingo-grid" id="bingo-grid" role="group" aria-labelledby="bingo-card-title" aria-describedby="bingo-keys"></div>
-          </section>
+          <div class="bingo-main">
+              <div class="bingo-warnings">
+                  <p class="bingo-alert" id="bingo-alert" role="alert"></p>
+                  <button type="button" class="bingo-link" id="bingo-keep" hidden>Keep this card</button>
+              </div>
+              <section class="bingo-card" id="bingo-card">
+                  <h2 class="bingo-title"><span id="bingo-card-title" dir="auto" data-placeholder="Untitled card"></span></h2>
+                  <p class="sr-only" id="bingo-keys"></p>
+                  <div class="bingo-grid" id="bingo-grid" role="group" aria-label="Squares" aria-describedby="bingo-keys"></div>
+              </section>
 
-          <div class="bingo-panel">
-              <p class="bingo-alert" id="bingo-alert" role="alert"></p>
+              <div class="bingo-hint">
+                  <p id="bingo-hint" role="status"></p>
+                  <button type="button" class="bingo-link" id="bingo-move" hidden>Move square</button>
+                  <button type="button" class="bingo-link" id="bingo-to-ideas" hidden>Put in ideas</button>
+                  <button type="button" class="bingo-link" id="bingo-delete-idea" hidden>Delete idea</button>
+                  <button type="button" class="bingo-link" id="bingo-cancel-move" hidden>Cancel</button>
+              </div>
 
+              <section class="bingo-tray" id="bingo-tray" aria-labelledby="bingo-tray-label" tabindex="-1">
+                  <h2 class="bingo-label" id="bingo-tray-label">Ideas</h2>
+                  <form class="bingo-add" id="bingo-add-form">
+                      <input class="input" id="bingo-add" type="text" autocomplete="off" dir="auto" enterkeyhint="done" aria-label="Add an idea" aria-describedby="bingo-add-error" placeholder="Add an idea, or paste a list" />
+                      <button type="submit" class="button button-outline">Add</button>
+                  </form>
+                  <p class="bingo-error" id="bingo-add-error" role="alert"></p>
+                  <div class="bingo-ideas" id="bingo-ideas" role="group" aria-label="Your ideas"></div>
+                  <button type="button" class="bingo-link" id="bingo-fill">Fill empty squares</button>
+              </section>
+
+              <section class="bingo-cards" id="bingo-cards" aria-labelledby="bingo-cards-label">
+                  <h2 class="bingo-label" id="bingo-cards-label">Your cards</h2>
+                  <p class="bingo-note">Saved in this browser only.</p>
+                  <ul class="bingo-saved" id="bingo-saved"></ul>
+                  <div class="bingo-row">
+                      <button type="button" class="bingo-link" id="bingo-new">New card</button>
+                      <button type="button" class="bingo-link" id="bingo-duplicate">Duplicate this card</button>
+                      <button type="button" class="bingo-link" id="bingo-delete">Delete this card</button>
+                  </div>
+              </section>
+          </div>
+
+          <aside class="bingo-panel" id="bingo-panel" aria-label="Card controls">
               <section class="bingo-shared" id="bingo-shared" aria-labelledby="bingo-shared-title" hidden>
                   <h2 class="bingo-heading" id="bingo-shared-title">Someone shared this card with you</h2>
                   <p>Select a square to mark it. Your marks stay in this browser.</p>
@@ -38,78 +71,84 @@
               <div class="bingo-own" id="bingo-own">
                   <div class="bingo-modes" role="group" aria-label="What selecting a square does">
                       <button type="button" data-set-mode="edit" aria-pressed="true">Edit</button>
-                      <button type="button" data-set-mode="mark" aria-pressed="false">Mark</button>
+                      <button type="button" data-set-mode="play" aria-pressed="false">Play</button>
                   </div>
 
-                  <p class="bingo-mark-help" id="bingo-mark-help" hidden>Select a square to mark it. Select it again to clear it.</p>
+                  <div class="bingo-group" role="group" aria-labelledby="bingo-colors-label">
+                      <h2 class="bingo-label" id="bingo-colors-label">Colors</h2>
+                      <div class="bingo-sets" id="bingo-sets"></div>
+                      <div class="bingo-parts" id="bingo-parts"></div>
+                      <p class="bingo-warning" id="bingo-color-warning" role="status"></p>
+                  </div>
 
-                  <div class="bingo-editor" id="bingo-editor">
-                      <div class="bingo-field">
-                          <label for="bingo-title-input">Title</label>
-                          <input class="input" id="bingo-title-input" type="text" autocomplete="off" placeholder="Name your card" dir="auto" />
+                  <div class="bingo-group">
+                      <label class="bingo-label" for="bingo-font" id="bingo-font-label">Font</label>
+                      <div class="bingo-combo">
+                          <input class="input" id="bingo-font" type="text" role="combobox" autocomplete="off" autocapitalize="off" spellcheck="false" aria-expanded="false" aria-controls="bingo-font-list" aria-autocomplete="list" aria-describedby="bingo-font-note" />
+                          <div class="bingo-fonts" id="bingo-font-list" role="listbox" aria-labelledby="bingo-font-label" hidden></div>
                       </div>
+                      <p class="bingo-note" id="bingo-font-note">Fonts come from Google.</p>
+                      <p class="bingo-warning" id="bingo-font-status" role="status"></p>
+                  </div>
 
-                      <div class="bingo-field">
-                          <label for="bingo-square-input" id="bingo-square-label">Row 1, column 1</label>
-                          <textarea id="bingo-square-input" class="input" rows="3" dir="auto" enterkeyhint="next" autocomplete="off" aria-describedby="bingo-square-help"></textarea>
-                          <div class="bingo-step">
-                              <span id="bingo-square-help">Enter goes to the next square.</span>
-                              <button type="button" class="bingo-link" id="bingo-previous" aria-label="Previous square">Previous</button>
-                              <button type="button" class="bingo-link" id="bingo-next" aria-label="Next square">Next</button>
-                          </div>
+                  <div class="bingo-group" role="group" aria-labelledby="bingo-extras-label">
+                      <h2 class="bingo-label" id="bingo-extras-label">Extras</h2>
+                      <div class="bingo-row">
+                          <button type="button" class="bingo-option" id="bingo-header" aria-pressed="false">BINGO header</button>
+                          <button type="button" class="bingo-option" id="bingo-free" aria-pressed="true">Free space</button>
+                          <button type="button" class="bingo-option" id="bingo-shuffle">Shuffle</button>
                       </div>
-
-                      <label class="bingo-check">
-                          <input type="checkbox" id="bingo-free" />
-                          <span>Free center square</span>
-                      </label>
-
-                      <details class="bingo-list" id="bingo-list">
-                          <summary>Paste a list</summary>
-                          <div class="bingo-field">
-                              <label for="bingo-list-input" id="bingo-list-label">One square per line</label>
-                              <textarea id="bingo-list-input" class="input" rows="6" dir="auto" autocomplete="off" aria-describedby="bingo-list-error"></textarea>
-                              <p class="bingo-error" id="bingo-list-error" role="alert"></p>
-                              <button type="button" class="button button-outline" id="bingo-fill">Fill the card</button>
-                          </div>
-                      </details>
                   </div>
               </div>
 
-              <section class="bingo-share" aria-label="Share and save">
-                  <div class="bingo-actions">
-                      <button type="button" class="button" id="bingo-share-link">Copy share link</button>
-                      <button type="button" class="button button-outline" id="bingo-download">Download image</button>
+              <div class="bingo-group bingo-out">
+                  <label class="bingo-label" for="bingo-image-size">Image size</label>
+                  <select class="input" id="bingo-image-size"></select>
+                  <button type="button" class="button" id="bingo-download">Download image</button>
+                  <button type="button" class="button button-outline" id="bingo-share">Copy share link</button>
+                  <div class="bingo-marks" id="bingo-marks" hidden>
+                      <label class="bingo-check">
+                          <input type="checkbox" id="bingo-include-marks" />
+                          <span>Include my marks in the link</span>
+                      </label>
+                      <button type="button" class="bingo-link" id="bingo-clear-marks">Clear marks</button>
                   </div>
-                  <label class="bingo-check" id="bingo-marks-option" hidden>
-                      <input type="checkbox" id="bingo-include-marks" />
-                      <span>Include my marks in the link</span>
-                  </label>
                   <div class="bingo-field" id="bingo-link-field" hidden>
                       <label for="bingo-link">Share link</label>
                       <input class="input" id="bingo-link" type="text" readonly />
                   </div>
-                  <p class="bingo-note">The link holds the whole card, so anyone who has it can read it. Nothing you type is sent to this site.</p>
-                  <button type="button" class="bingo-link" id="bingo-clear-marks" hidden>Clear marks</button>
-              </section>
+                  <p class="bingo-note">The link holds the whole card, so anyone who has it can read it. Later changes need a new link. Your ideas aren't in it. Nothing you type is sent to this site.</p>
+              </div>
 
-              <section class="bingo-cards" id="bingo-cards" aria-label="Your cards">
-                  <div class="bingo-field" id="bingo-picker-field" hidden>
-                      <label for="bingo-picker">Your cards</label>
-                      <select id="bingo-picker" class="input"></select>
-                  </div>
-                  <div class="bingo-step">
-                      <button type="button" class="bingo-link" id="bingo-new">New card</button>
-                      <button type="button" class="bingo-link" id="bingo-delete">Delete this card</button>
-                  </div>
-              </section>
-          </div>
+              <button type="button" class="button button-outline" id="bingo-mcp" aria-haspopup="dialog">MCP</button>
+          </aside>
 
           <div class="bingo-status" id="bingo-status">
               <p role="status" id="bingo-status-text"></p>
               <button type="button" class="bingo-link" id="bingo-undo" hidden>Undo</button>
+              <button type="button" class="bingo-dismiss" id="bingo-dismiss" aria-label="Dismiss" hidden><span aria-hidden="true">×</span></button>
           </div>
       </div>
+
+      <dialog class="bingo-dialog" id="bingo-dialog" aria-labelledby="bingo-dialog-title">
+          <h2 class="bingo-heading" id="bingo-dialog-title">Let your AI assistant fill in a card</h2>
+          <p>This page has a tool for it, using WebMCP, which is new and experimental. Your assistant needs a Chrome window it can control.</p>
+          <h3 class="bingo-label" id="bingo-claude-label">Claude Code</h3>
+          <div class="bingo-command">
+              <code id="bingo-claude">claude mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP</code>
+              <button type="button" class="button button-outline" data-copy="bingo-claude" aria-label="Copy Claude Code command">Copy</button>
+          </div>
+          <h3 class="bingo-label" id="bingo-codex-label">Codex</h3>
+          <div class="bingo-command">
+              <code id="bingo-codex">codex mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP</code>
+              <button type="button" class="button button-outline" data-copy="bingo-codex" aria-label="Copy Codex command">Copy</button>
+          </div>
+          <p>Start a new session and ask: <q>Open https://robertroskam.com/bingo/ and use the page's tool to make a bingo card about office life.</q></p>
+          <p>It opens its own Chrome window. The card is saved there, so share or download it from that window. Your assistant can see what's in that window.</p>
+          <p><a href="https://developer.chrome.com/docs/ai/webmcp">More about WebMCP</a></p>
+          <p class="bingo-note" id="bingo-dialog-status" role="status"></p>
+          <button type="button" class="button" id="bingo-dialog-close">Close</button>
+      </dialog>
     </main>
     <footer class="page-footer"><a href="https://robertroskam.com/">Robert Roskam</a></footer>
     <script type="module" src="/src/main.ts"></script>

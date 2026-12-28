@@ -1,125 +1,146 @@
+/** Draws a card as a standalone image in its own colors. */
 import { fitText, SIZE, visibleSquares, type BingoState, type Measure } from "./card";
+import { cardInks } from "./colors";
+import { withinPatience, type CardFont } from "./fonts";
+import { layoutImage, type ImageSize } from "./image-layout";
 
-/** Draws a card as a standalone 2000px wide image in the page's inks. */
-const WIDTH = 2000;
-const MARGIN = 100;
-const CELL = (WIDTH - MARGIN * 2) / SIZE;
-const PADDING = 24;
 const LINE = 1.16;
-/** The strip along the bottom of a square that holds the check. */
-const CHECK = 60;
-
-export interface ImageStyle {
-  paper: string;
-  square: string;
-  ink: string;
-  green: string;
-  headline: string;
-  body: string;
-}
-
-export function readImageStyle(): ImageStyle {
-  const root = getComputedStyle(document.documentElement);
-  const value = (name: string) => root.getPropertyValue(name).trim();
-  return {
-    paper: value("--paper"),
-    square: value("--square"),
-    ink: value("--ink"),
-    green: value("--green"),
-    headline: value("--headline"),
-    body: value("--body"),
-  };
-}
+const TITLE_LINE = 1.08;
 
 const RTL = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u;
 const directionOf = (text: string): CanvasDirection => (RTL.test(text.match(/\p{L}/u)?.[0] ?? "") ? "rtl" : "ltr");
 
-export async function drawCard(state: BingoState, style = readImageStyle()): Promise<HTMLCanvasElement> {
-  const { card, marks } = state;
+/**
+ * `font` is the loaded Google font the card is shown in, or null for the site's own.
+ * Text is the same size on a square whether it is marked or not, and moves up to make room for a check.
+ * Fonts are loaded first because canvas text doesn't wait for them, and each file covers only part of Unicode.
+ * If the card's font can't all be loaded in time, the whole image uses the site's own.
+ * The site's fonts may fail quietly, because some of them are only stand-ins a computer might have.
+ */
+export async function drawCard({ card, marks }: BingoState, size: ImageSize, font: CardFont | null): Promise<{ canvas: HTMLCanvasElement; fellBack: boolean }> {
+  const inks = cardInks(card.colors);
+  const styles = getComputedStyle(document.documentElement);
+  let used = font;
+  const family = (own: string) => (px: number) =>
+    `${used?.weight ?? 600} ${px}px ${used ? `"${used.name}", ` : ""}${styles.getPropertyValue(own)}`;
+  const headline = family("--headline");
+  const body = family("--body");
   const squares = visibleSquares(card);
-  const titleFont = (size: number) => `600 ${size}px ${style.headline}`;
-  const squareFont = (size: number) => `600 ${size}px ${style.body}`;
-  // Canvas text does not wait for web fonts, and each file covers only part of Unicode.
-  await Promise.all([
-    document.fonts.load(titleFont(100), card.title || "A"),
-    document.fonts.load(squareFont(40), squares.join(" ") || "A"),
-  ]).catch(() => undefined);
+  const headings = `${card.title}BINGO`;
+  const labels = squares.join(" ") || "A";
+  const own = withinPatience(Promise.all([
+    document.fonts.load(`600 100px ${styles.getPropertyValue("--headline")}`, headings),
+    document.fonts.load(`600 40px ${styles.getPropertyValue("--body")}`, labels),
+  ])).catch(() => undefined);
+  if (font) {
+    await withinPatience(document.fonts.load(`${font.weight} 40px "${font.name}"`, headings + labels)).catch(() => {
+      used = null;
+    });
+  }
+  await own;
 
   const canvas = document.createElement("canvas");
+  canvas.width = size.width;
+  canvas.height = size.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Canvas is not available");
-  const measureWith = (font: (size: number) => string): Measure => (text, size) => {
-    ctx.font = font(size);
+  const measureWith = (font: (px: number) => string): Measure => (text, px) => {
+    ctx.font = font(px);
     return ctx.measureText(text).width;
   };
 
+  const scaled = (value: number) => Math.round(value * (size.width / 2000));
   const title = card.title
-    ? fitText(card.title, { width: WIDTH - MARGIN * 2, height: 400, max: 132, min: 72, lineHeight: 1.08, wordMin: 72, brokenMax: 84, maxLines: 3 }, measureWith(titleFont))
+    ? fitText(card.title, {
+      width: size.width - scaled(200), height: scaled(300), max: scaled(132), min: scaled(72),
+      lineHeight: TITLE_LINE, wordMin: scaled(72), brokenMax: scaled(84), maxLines: 3,
+    }, measureWith(headline))
     : null;
-  const titleHeight = title ? title.lines.length * title.size * 1.08 : 0;
-  const gridTop = title ? MARGIN + titleHeight + 56 : MARGIN;
+  const layout = layoutImage(size, card.header, title ? title.lines.length * title.size * TITLE_LINE : 0);
+  const { unit, left, top, headerHeight, cellWidth, cellHeight } = layout;
+  const gridTop = top + headerHeight;
+  const width = cellWidth * SIZE;
+  const height = headerHeight + cellHeight * SIZE;
 
-  canvas.width = WIDTH;
-  canvas.height = Math.ceil(gridTop + CELL * SIZE + MARGIN);
-  ctx.fillStyle = style.paper;
+  ctx.fillStyle = inks.page;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.textAlign = "center";
   ctx.textBaseline = "alphabetic";
-
-  const writeLines = (lines: string[], x: number, top: number, size: number, lineHeight: number, direction: CanvasDirection) => {
+  const writeLines = (lines: string[], x: number, y: number, px: number, lineHeight: number, direction: CanvasDirection) => {
     ctx.direction = direction;
-    lines.forEach((line, index) => ctx.fillText(line, x, top + size * lineHeight * (index + 0.5) + size * 0.32));
+    lines.forEach((line, at) => ctx.fillText(line, x, y + px * lineHeight * (at + 0.5) + px * 0.32));
   };
 
   if (title) {
-    ctx.fillStyle = style.ink;
-    ctx.font = titleFont(title.size);
-    writeLines(title.lines, WIDTH / 2, MARGIN, title.size, 1.08, directionOf(card.title));
+    ctx.fillStyle = inks.text;
+    ctx.font = headline(title.size);
+    writeLines(title.lines, size.width / 2, layout.titleTop, title.size, TITLE_LINE, directionOf(card.title));
   }
 
+  if (headerHeight) {
+    ctx.fillStyle = inks.square;
+    ctx.fillRect(left, top, width, headerHeight);
+    ctx.fillStyle = inks.text;
+    const px = Math.round(headerHeight * 0.66);
+    ctx.font = headline(px);
+    [..."BINGO"].forEach((letter, at) => writeLines([letter], left + (at + 0.5) * cellWidth, top + (headerHeight - px) / 2, px, 1, "ltr"));
+  }
+
+  const scale = Math.min(cellWidth, cellHeight) / 360;
+  const padding = 24 * scale;
+  const check = 60 * scale;
   squares.forEach((text, index) => {
-    const x = MARGIN + (index % SIZE) * CELL;
-    const y = gridTop + Math.floor(index / SIZE) * CELL;
-    ctx.fillStyle = marks[index] ? style.green : style.square;
-    ctx.fillRect(x, y, CELL, CELL);
-    if (marks[index]) {
-      ctx.strokeStyle = style.paper;
-      ctx.lineWidth = 7;
+    const x = left + (index % SIZE) * cellWidth;
+    const y = gridTop + Math.floor(index / SIZE) * cellHeight;
+    const marked = marks[index];
+    ctx.fillStyle = marked ? inks.marked : inks.square;
+    ctx.fillRect(x, y, cellWidth, cellHeight);
+    if (marked) {
+      const [right, bottom] = [x + cellWidth, y + cellHeight];
+      ctx.strokeStyle = inks.onMarked;
+      ctx.lineWidth = 7 * scale;
       ctx.beginPath();
-      ctx.moveTo(x + CELL - 54, y + CELL - 34);
-      ctx.lineTo(x + CELL - 42, y + CELL - 22);
-      ctx.lineTo(x + CELL - 20, y + CELL - 48);
+      ctx.moveTo(right - 54 * scale, bottom - 34 * scale);
+      ctx.lineTo(right - 42 * scale, bottom - 22 * scale);
+      ctx.lineTo(right - 20 * scale, bottom - 48 * scale);
       ctx.stroke();
     }
     if (!text) return;
-    // Text is the same size marked or not, and moves up to make room for a check.
-    const height = CELL - PADDING - CHECK;
-    const fit = fitText(text, { width: CELL - PADDING * 2, height, max: 62, min: 20, lineHeight: LINE, wordMin: 20, brokenMax: 36 }, measureWith(squareFont));
-    ctx.fillStyle = marks[index] ? style.paper : style.ink;
-    ctx.font = squareFont(fit.size);
-    const space = height - fit.lines.length * fit.size * LINE;
-    const top = marks[index] ? y + PADDING + space / 2 : y + (CELL - height + space) / 2;
-    writeLines(fit.lines, x + CELL / 2, top, fit.size, LINE, directionOf(text));
+    const room = cellHeight - padding - check;
+    const min = Math.round(16 * unit);
+    const fit = fitText(text, {
+      width: cellWidth - padding * 2, height: room, max: Math.round(62 * scale), min,
+      lineHeight: LINE, wordMin: min, brokenMax: Math.round(36 * scale),
+    }, measureWith(body));
+    ctx.fillStyle = marked ? inks.onMarked : inks.text;
+    ctx.font = body(fit.size);
+    const space = room - fit.lines.length * fit.size * LINE;
+    writeLines(fit.lines, x + cellWidth / 2, marked ? y + padding + space / 2 : y + (cellHeight - room + space) / 2, fit.size, LINE, directionOf(text));
   });
 
-  ctx.strokeStyle = style.ink;
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = inks.text;
+  ctx.lineWidth = 3 * unit;
   ctx.beginPath();
   for (let line = 1; line < SIZE; line += 1) {
-    ctx.moveTo(MARGIN + line * CELL, gridTop);
-    ctx.lineTo(MARGIN + line * CELL, gridTop + CELL * SIZE);
-    ctx.moveTo(MARGIN, gridTop + line * CELL);
-    ctx.lineTo(MARGIN + CELL * SIZE, gridTop + line * CELL);
+    ctx.moveTo(left + line * cellWidth, top);
+    ctx.lineTo(left + line * cellWidth, top + height);
+    ctx.moveTo(left, gridTop + line * cellHeight);
+    ctx.lineTo(left + width, gridTop + line * cellHeight);
+  }
+  if (headerHeight) {
+    ctx.moveTo(left, gridTop);
+    ctx.lineTo(left + width, gridTop);
   }
   ctx.stroke();
-  ctx.lineWidth = 8;
-  ctx.strokeRect(MARGIN, gridTop, CELL * SIZE, CELL * SIZE);
-  return canvas;
+  ctx.lineWidth = 8 * unit;
+  ctx.strokeRect(left, top, width, height);
+  return { canvas, fellBack: used !== font };
 }
 
-export async function cardImage(state: BingoState): Promise<Blob> {
-  const canvas = await drawCard(state);
-  return new Promise((resolve, reject) => {
+export async function cardImage(state: BingoState, size: ImageSize, font: CardFont | null): Promise<{ blob: Blob; fellBack: boolean }> {
+  const { canvas, fellBack } = await drawCard(state, size, font);
+  const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The image came back empty"))), "image/png");
   });
+  return { blob, fellBack };
 }

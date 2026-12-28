@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import live from "../tests/fixtures/live-format.json";
 import { blankState } from "./card";
 import { BingoStorage } from "./storage";
 
@@ -33,6 +34,26 @@ describe("BingoStorage", () => {
     expect(store.current()?.state.card.title).toBe("A");
     store.remove("a");
     expect(store.current()?.id).toBe("b");
+  });
+
+  it("keeps a given date, and reports none for a card that never had one", () => {
+    const raw = memory();
+    const store = new BingoStorage(raw);
+    store.save("a", titled("A"), 1234);
+    raw.setItem("bingo-card:old", JSON.stringify({ ...titled("Old") }));
+    expect(store.list().map(({ id, updated }) => [id, updated])).toEqual([["a", 1234], ["old", 0]]);
+  });
+
+  it("reads everything the first version saved, and matches it before and after saving again", () => {
+    const raw = memory();
+    for (const [key, value] of Object.entries(live.storage)) raw.setItem(key, value);
+    const store = new BingoStorage(raw);
+    expect(store.list().map(({ state, updated }) => [state.card.title, updated])).toEqual([["Rainy day bingo ☔", 1790000000000], ["Second card", 1780000000000]]);
+    const current = store.current()!;
+    expect(current.id).toBe("a1b2c3d4e5f60718");
+    expect(store.holds(current.id, current.state)).toBe(true);
+    store.save(current.id, current.state);
+    expect(store.load(current.id)!.state).toEqual(current.state);
   });
 
   it("skips damaged entries", () => {

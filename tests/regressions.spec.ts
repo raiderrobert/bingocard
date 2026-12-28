@@ -1,9 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openBingo, pasteList, square, titleField, words } from "./helpers";
+import { cardTitle, edit, fillCard, openBingo, play, savedCard, square, squareField, titleField, typeIn, words } from "./helpers";
 
 const alert = (page: Page) => page.locator("#bingo-alert");
-const cardTitle = (page: Page) => page.locator("#bingo-card-title");
-const markMode = (page: Page) => page.getByRole("button", { name: "Mark", exact: true }).click();
 const hashFor = (title: string, squares = [...words, "Last"]) =>
   `#card=1.${Buffer.from(JSON.stringify([title, 0, squares])).toString("base64url")}`;
 
@@ -24,11 +22,19 @@ test.describe("a card the browser can't save", () => {
 
   test("isn't lost by picking another card", async ({ page }) => {
     await openUnsaved(page);
-    const picker = page.getByRole("combobox", { name: "Your cards" });
-    await picker.selectOption({ label: "Stored" });
+    await savedCard(page, "Stored").click();
     await expect(alert(page)).toContainText("switching would lose it");
     await expect(cardTitle(page)).toHaveText("Only copy");
-    await expect(picker.locator("option:checked")).toHaveText("Only copy");
+    await expect(page.locator(".bingo-saved-card[aria-current]")).toContainText("Only copyNot saved");
+  });
+
+  test("isn't lost by duplicating it or making a new one", async ({ page }) => {
+    await openUnsaved(page);
+    await page.getByRole("button", { name: "Duplicate this card" }).click();
+    await expect(alert(page)).toContainText("no room for a copy");
+    await page.getByRole("button", { name: "New card" }).click();
+    await expect(alert(page)).toContainText("would replace this card");
+    await expect(cardTitle(page)).toHaveText("Only copy");
   });
 
   test("isn't lost by opening a shared, damaged or unrelated link in the same tab", async ({ page }) => {
@@ -107,7 +113,7 @@ test("a stored card can still be left when saving is blocked", async ({ page }) 
   await page.getByRole("button", { name: "New card" }).click();
   await titleField(page).fill("Second");
   await blockSaving(page);
-  await page.getByRole("combobox", { name: "Your cards" }).selectOption({ label: "First" });
+  await savedCard(page, "First").click();
   await expect(cardTitle(page)).toHaveText("First");
 });
 
@@ -124,24 +130,24 @@ test("two tabs on one shared card keep each other's marks", async ({ page, conte
   for (const number of [1, 2]) await expect(square(page, number)).toHaveAttribute("aria-pressed", "true");
 });
 
-test("deleting in Mark mode leaves a usable card and keeps focus on the page", async ({ page }) => {
+test("deleting while playing leaves a usable card and keeps focus on the page", async ({ page }) => {
   await openBingo(page);
   await titleField(page).fill("First");
   await page.getByRole("button", { name: "New card" }).click();
   await titleField(page).fill("Second");
-  await markMode(page);
+  await play(page);
   await page.getByRole("button", { name: "Delete this card" }).click();
   await expect(cardTitle(page)).toHaveText("First");
   await expect(square(page, 1)).toBeFocused();
   await page.getByRole("button", { name: "Delete this card" }).click();
-  await expect(cardTitle(page)).toHaveText("Untitled card");
+  await expect(cardTitle(page)).toBeEmpty();
   await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(titleField(page)).toBeFocused();
+  await expect(square(page, 1)).toBeFocused();
 });
 
 test("the selection and focus rings stand out on marked and unmarked squares", async ({ page }) => {
   await openBingo(page);
-  await pasteList(page, words);
+  await fillCard(page, words);
   /** The best contrast any ring color has with the square's own color. */
   const ring = (number: number) => square(page, number).evaluate((button) => {
     const light = (color: string) => {
@@ -165,11 +171,11 @@ test("the selection and focus rings stand out on marked and unmarked squares", a
   for (const number of [1, 13]) {
     await square(page, number).click();
     await page.mouse.move(0, 0);
-    await expect(page.locator("#bingo-square-input")).toBeFocused();
+    await expect(squareField(page)).toBeFocused();
     const selected = await ring(number);
     expect(selected.width).toBeGreaterThanOrEqual(2);
     expect(selected.contrast).toBeGreaterThanOrEqual(3);
-    // Arrive by keyboard, which is what shows the focus ring.
+    await page.keyboard.press("Escape");
     await square(page, number).focus();
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowUp");
@@ -185,8 +191,11 @@ const ordinary = [
   "Employee of the month", "Country music plays", "Shakespeare is quoted", "Center stage", "The boss allows a day off",
 ];
 
+/**
+ * The longest words don't fit the narrowest squares at the smallest size, and may split there.
+ * Browsers without a hyphenation dictionary would hide a split, so the style is checked too.
+ */
 test("ordinary words stay whole on the card and in the image", async ({ page }) => {
-  // Records the image's own drawing calls.
   await page.addInitScript(() => {
     const drawn: string[] = [];
     Object.assign(window, { drawn });
@@ -197,13 +206,12 @@ test("ordinary words stay whole on the card and in the image", async ({ page }) 
     };
   });
   await openBingo(page);
-  // The longest words don't fit the narrowest squares at the smallest size, and may split there.
   const { width } = page.viewportSize()!;
   const labels = [
     ...ordinary.filter((label) => width >= 390 || !label.includes("Shakespeare")),
     ...(width >= 768 ? ["Congratulations everybody"] : []),
   ];
-  await pasteList(page, labels);
+  await fillCard(page, labels);
   await page.evaluate(() => document.fonts.ready);
   const split = await page.locator(".bingo-text").evaluateAll((labels) => labels.flatMap((label) => {
     const node = label.firstChild;
@@ -216,7 +224,6 @@ test("ordinary words stay whole on the card and in the image", async ({ page }) 
     }).map((word) => word[0]);
   }));
   expect(split).toEqual([]);
-  // Browsers without a hyphenation dictionary would hide the problem above.
   await expect(page.locator(".bingo-text").first()).toHaveCSS("hyphens", "manual");
 
   await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download image" }).click()]);
@@ -224,6 +231,7 @@ test("ordinary words stay whole on the card and in the image", async ({ page }) 
   for (const label of labels) expect(drawn.join(" ")).toContain(label);
 });
 
+/** Square 1 is drawn first, and the free center's line and check come after it. Only checks are drawn in paper. */
 test("long text stays clear of the check in the image", async ({ page }) => {
   await page.addInitScript(() => {
     const bottoms: number[] = [];
@@ -234,13 +242,12 @@ test("long text stays clear of the check in the image", async ({ page }) => {
       bottoms.push(y + this.measureText(text).actualBoundingBoxDescent);
       fillText.call(this, text, x, y);
     };
-    // The check is the only path drawn a line at a time with a 7px pen.
     CanvasRenderingContext2D.prototype.moveTo = function (x, y) {
-      if (this.lineWidth === 7) checks.push(y - 4);
+      if (this.strokeStyle === "#f4efe5") checks.push(y - this.lineWidth / 2);
       moveTo.call(this, x, y);
     };
     CanvasRenderingContext2D.prototype.lineTo = function (x, y) {
-      if (this.lineWidth === 7) checks.push(y - 4);
+      if (this.strokeStyle === "#f4efe5") checks.push(y - this.lineWidth / 2);
       lineTo.call(this, x, y);
     };
   });
@@ -252,8 +259,8 @@ test("long text stays clear of the check in the image", async ({ page }) => {
     "gypsy jumpy ".repeat(10).trim(),
   ];
   for (const text of long) {
-    await page.locator("#bingo-square-input").fill(text);
-    await markMode(page);
+    await typeIn(page, 1, text);
+    await play(page);
     if ((await square(page, 1).getAttribute("aria-pressed")) === "false") await square(page, 1).click();
     await page.evaluate(() => {
       const seen = window as unknown as { bottoms: number[]; checks: number[] };
@@ -262,10 +269,9 @@ test("long text stays clear of the check in the image", async ({ page }) => {
     await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download image" }).click()]);
     const { text: bottom, check } = await page.evaluate(() => {
       const seen = window as unknown as { bottoms: number[]; checks: number[] };
-      // Square 1 is drawn first; the free center's line and check come after it.
       return { text: Math.max(...seen.bottoms.slice(0, -1)), check: Math.min(...seen.checks.slice(0, 3)) };
     });
     expect(bottom).toBeLessThan(check);
-    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await edit(page);
   }
 });

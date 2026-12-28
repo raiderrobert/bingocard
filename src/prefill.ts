@@ -1,5 +1,5 @@
 import {
-  BingoError, CENTER, cleanText, DEFAULT_FREE_TEXT, isTooLong, SQUARE_LIMIT, SQUARES, TITLE_LIMIT, type BingoCard,
+  BingoError, blankCard, CENTER, cleanText, DEFAULT_FREE_TEXT, isTooLong, SQUARE_LIMIT, SQUARES, TITLE_LIMIT, type BingoCard,
 } from "./card";
 import type { Tool } from "./webmcp";
 
@@ -85,6 +85,7 @@ export function cardFromTool(input: unknown): BingoCard {
   const center = items.length === SQUARES ? items[CENTER] : freeText === undefined ? DEFAULT_FREE_TEXT : cleanText(freeText as string);
   const around = items.length === SQUARES ? items.filter((_, index) => index !== CENTER) : items;
   return {
+    ...blankCard(),
     title: cleanText(title as string),
     free: isFree,
     freeText: isFree ? center : DEFAULT_FREE_TEXT,
@@ -92,7 +93,11 @@ export function cardFromTool(input: unknown): BingoCard {
   };
 }
 
-/** `fill` shows the card and says whether it was saved. It may throw to refuse, and then nothing has changed. */
+/**
+ * `fill` shows the card and says whether it was saved. It may throw to refuse, and then nothing has changed.
+ * Chromium hides a thrown message from the agent ("Tool execution failed."), so problems go in the reply.
+ * The reply never repeats the card's text.
+ */
 export function prefillTool(fill: (card: BingoCard) => boolean): Tool {
   return {
     name: PREFILL_TOOL,
@@ -105,11 +110,9 @@ export function prefillTool(fill: (card: BingoCard) => boolean): Tool {
         card = cardFromTool(input);
         saved = fill(card);
       } catch (error) {
-        // Chromium hides a thrown message from the agent ("Tool execution failed."), so say it in the reply.
         if (error instanceof BingoError) return JSON.stringify({ ok: false, error: error.message });
         throw error;
       }
-      // The reply says what happened without repeating the card's text.
       return JSON.stringify({
         ok: true,
         saved,

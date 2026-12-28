@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openBingo, shown, square, titleField, words } from "./helpers";
+import { cardTitle, openBingo, savedCard, shown, square, squareField, titleField, typeIn, words } from "./helpers";
 
-// Turns on Chromium's own WebMCP where the installed build has it.
+/** Turns on Chromium's own WebMCP where the installed build has it. */
 test.use({ launchOptions: { args: ["--enable-features=WebMCP"] } });
 
 type Tool = { name: string; description: string; inputSchema: unknown; execute: (input: unknown, options: object) => unknown };
@@ -24,14 +24,13 @@ async function stubModelContext(page: Page, refuse = false): Promise<void> {
   }, refuse);
 }
 
-/** Finds the tool the way an agent does, then calls it. */
+/** Finds the tool the way an agent does, then calls it. Chromium may encode the string reply once more on the way out. */
 async function prefill(page: Page, input: unknown): Promise<{ result?: Record<string, unknown>; error?: string }> {
   return page.evaluate(async (value) => {
     const context = (document as unknown as { modelContext: Context }).modelContext;
     const tool = (await context.getTools()).find((candidate) => candidate.name === "prefill_bingo_card");
     if (!tool) return { error: "not registered" };
     try {
-      // Chromium may encode the tool's string reply once more on the way out.
       let output = await context.executeTool(tool, value);
       while (typeof output === "string") output = JSON.parse(output);
       return { result: output };
@@ -56,17 +55,15 @@ test("an agent fills a new card, keeping earlier work", async ({ page, browser }
   const before = requests.length;
 
   expect(await prefill(page, input)).toMatchObject({ result: { ok: true, saved: true, free_center: true } });
-  await expect(page.locator("#bingo-card-title")).toHaveText("Agent made this");
-  await expect(titleField(page)).toHaveValue("Agent made this");
-  await expect(page.locator("#bingo-square-input")).toHaveValue("Neutral item 1");
+  await expect(cardTitle(page)).toHaveText("Agent made this");
+  await expect(titleField(page)).toHaveText("Agent made this");
   expect(await shown(page)).toEqual(expected);
   expect(requests.length).toBe(before);
   expect(new URL(page.url()).hash).toBe("");
   expect(await page.evaluate(() => "copied" in window)).toBe(false);
   expect(logs.join("\n")).not.toMatch(/Agent made this|Neutral item/);
 
-  // The filled card behaves like any other: edit it, share it, open it elsewhere.
-  await page.locator("#bingo-square-input").fill("Edited by hand");
+  await typeIn(page, 1, "Edited by hand");
   await page.getByRole("button", { name: "Copy share link" }).click();
   await expect(page.locator("#bingo-status-text")).toHaveText("Link copied.");
   const url = await page.evaluate(() => (window as unknown as { copied: string }).copied);
@@ -76,8 +73,9 @@ test("an agent fills a new card, keeping earlier work", async ({ page, browser }
   expect(await shown(other)).toEqual(["Edited by hand", ...expected.slice(1)]);
   await clean.close();
 
-  await page.getByRole("combobox", { name: "Your cards" }).selectOption({ label: "Made by hand" });
-  await expect(page.locator("#bingo-card-title")).toHaveText("Made by hand");
+  await expect(squareField(page)).toHaveCount(0);
+  await savedCard(page, "Made by hand").click();
+  await expect(cardTitle(page)).toHaveText("Made by hand");
 });
 
 test("Chromium's own WebMCP lists and runs the tool", async ({ page }) => {
@@ -105,7 +103,7 @@ test("bad input changes nothing and says what to fix", async ({ page }) => {
   ] as const) {
     expect((await prefill(page, bad)).result).toEqual({ ok: false, error: expect.stringContaining(message) });
   }
-  await expect(page.locator("#bingo-card-title")).toHaveText("Untouched");
+  await expect(cardTitle(page)).toHaveText("Untouched");
   expect(await storage()).toBe(before);
 });
 
@@ -114,9 +112,9 @@ test("filling from a shared link leaves that card one step back", async ({ page 
   const payload = Buffer.from(JSON.stringify(["Shared card", 0, [...words, "Last"]])).toString("base64url");
   await openBingo(page, `/bingo/#card=1.${payload}`);
   expect(await prefill(page, input)).toMatchObject({ result: { ok: true } });
-  await expect(page.locator("#bingo-editor")).toBeVisible();
+  await expect(page.locator("#bingo-tray")).toBeVisible();
   await page.goBack();
-  await expect(page.locator("#bingo-card-title")).toHaveText("Shared card");
+  await expect(cardTitle(page)).toHaveText("Shared card");
 });
 
 test("a tool call won't replace work the browser can't save", async ({ page }) => {
@@ -127,7 +125,7 @@ test("a tool call won't replace work the browser can't save", async ({ page }) =
   await openBingo(page);
   await titleField(page).fill("Only copy");
   expect((await prefill(page, input)).result).toEqual({ ok: false, error: expect.stringContaining("Nothing was changed.") });
-  await expect(page.locator("#bingo-card-title")).toHaveText("Only copy");
+  await expect(cardTitle(page)).toHaveText("Only copy");
 });
 
 for (const [name, setUp] of [
@@ -142,7 +140,7 @@ for (const [name, setUp] of [
     page.on("pageerror", (error) => errors.push(error.message));
     await openBingo(page);
     await titleField(page).fill("By hand");
-    await expect(page.locator("#bingo-card-title")).toHaveText("By hand");
+    await expect(cardTitle(page)).toHaveText("By hand");
     expect(errors).toEqual([]);
   });
 }
