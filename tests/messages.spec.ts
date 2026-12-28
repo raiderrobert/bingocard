@@ -129,6 +129,7 @@ test("the shortcut takes back only the last change, whatever it was", async ({ p
   await edit(page);
   await addList(page, ["Extra"]);
   await expect(page.locator("#bingo-add")).toBeFocused();
+  await page.keyboard.type("x");
   await back();
   await expect(ideas(page)).toHaveText(["Extra"]);
   await page.locator("#bingo-fill").focus();

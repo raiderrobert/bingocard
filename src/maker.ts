@@ -19,11 +19,13 @@ import { registerTool } from "./webmcp";
 type Mode = "edit" | "play";
 
 const GONE = "This card was deleted in another tab.";
+const NOT_SAVING = "This browser isn't saving your card. Copy a share link before you leave.";
 
 /** The last change to the card, and how to take it back. */
 interface Change {
   message: string;
-  takeBack(): void;
+  /** Returns what to say, "Undone." if nothing, or an empty string to say nothing. */
+  takeBack(): string | void;
   /** Deleting a card can still be taken back after opening another one. */
   deletion: boolean;
   /** The message stays until it is dismissed or something else changes. */
@@ -144,6 +146,8 @@ export function mountBingo(): void {
   /** What the text being typed over said at the start. */
   let squareBefore: string | null = null;
   let titleBefore: string | null = null;
+  /** Ideas were just added, and nothing has been typed in the box since. */
+  let justAdded = false;
   /** The last change on screen could not be stored. */
   let unsaved = false;
   /** This browser has held the card on screen. */
@@ -206,7 +210,7 @@ export function mountBingo(): void {
   }
 
   /** Remembers how to take back the change just made. Without a message, only the keyboard shortcut offers it. */
-  function offerUndo(message: string, takeBack: () => void, deletion = false): void {
+  function offerUndo(message: string, takeBack: () => string | void, deletion = false): void {
     last = { message, takeBack, deletion, pinned: deletion };
     if (message) showMessage(message, true, deletion ? 0 : UNDO_TIME);
   }
@@ -215,8 +219,8 @@ export function mountBingo(): void {
     if (!last) return;
     const { takeBack } = last;
     last = null;
-    takeBack();
-    say("Undone.");
+    const message = takeBack() ?? "Undone.";
+    if (message) say(message);
   }
 
   /** Shows a warning, or clears it. A deleted card's warning stays until that is settled. */
@@ -237,6 +241,7 @@ export function mountBingo(): void {
     gone = true;
     setUnsaved(true);
     warn("");
+    drawSaved();
     return true;
   }
 
@@ -256,7 +261,7 @@ export function mountBingo(): void {
     if (!saved) {
       warn(shared
         ? "This browser isn't saving your marks, so they will be gone when you leave."
-        : "This browser isn't saving your card. Copy a share link before you leave.");
+        : NOT_SAVING);
     }
   }
 
@@ -816,7 +821,7 @@ export function mountBingo(): void {
     if (carrying?.from !== "idea") return;
     const { index } = carrying;
     commit({ ...state, ideas: state.ideas.filter((_, at) => at !== index) }, "Idea deleted.");
-    addInput.focus();
+    ((ideaList.children[activeIdea] ?? get("fill")) as HTMLElement).focus();
   });
 
   const stopDragging = enableDragging<Piece>(root, {
@@ -850,6 +855,7 @@ export function mountBingo(): void {
       const next = addIdeas(state, ideas);
       commit(next, ideas.length === 1 ? "Added to your ideas." : `Added ${ideas.length} ideas.`);
       showAddError("");
+      justAdded = true;
       return true;
     } catch (error) {
       if (!(error instanceof BingoError)) throw error;
@@ -869,7 +875,10 @@ export function mountBingo(): void {
     event.preventDefault();
     add(text);
   });
-  addInput.addEventListener("input", () => showAddError(""));
+  addInput.addEventListener("input", () => {
+    justAdded = false;
+    showAddError("");
+  });
 
   get("fill").addEventListener("click", () => {
     try {
@@ -973,14 +982,19 @@ export function mountBingo(): void {
     target?.addEventListener("resize", placeMessage);
   }
 
-  const takesText = (target: EventTarget | null) => target instanceof HTMLElement
-    && (target.isContentEditable || target.matches("textarea, input:not([type=color], [type=checkbox])"));
+  /** Whether someone may be typing here. The font box only takes text while its list is open. */
+  function takesText(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement) || (target === addInput && justAdded)) return false;
+    return target.isContentEditable
+      || target.matches("input:not([type=color], [type=checkbox], [readonly], [role=combobox][aria-expanded=false])");
+  }
 
   /** Text fields keep the browser's own undo. Elsewhere it would quietly reach back into text typed earlier. */
   document.addEventListener("keydown", (event) => {
     if (event.key.toLowerCase() !== "z" || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
     if (dialog.open || takesText(event.target)) return;
     event.preventDefault();
+    justAdded = false;
     if (event.repeat || !last) return;
     const focused = document.activeElement;
     takeBackLast();
@@ -1072,6 +1086,13 @@ export function mountBingo(): void {
     else open(newId(), blankState());
   }
 
+  /** Starts at the title, unless there is an Undo on offer: the shortcut for it doesn't work in a text field. */
+  function focusCard(): void {
+    if (mode === "edit" && !last) focusText(cardTitle);
+    else squares[active].square.focus({ preventScroll: true });
+    cardSection.scrollIntoView({ block: "nearest" });
+  }
+
   function openSaved(chosen: string): void {
     if (chosen === id && shared === null) return;
     say("");
@@ -1098,7 +1119,7 @@ export function mountBingo(): void {
     }
     mode = "edit";
     open(newId(), blankState());
-    focusText(cardTitle);
+    focusCard();
   });
 
   get("duplicate").addEventListener("click", () => {
@@ -1118,26 +1139,56 @@ export function mountBingo(): void {
     }
     open(copyId, copy);
     say("This is the copy. The first card is still in your list.");
-    if (mode === "edit") focusText(cardTitle);
+    focusCard();
   });
 
-  /** Undo brings the card back with the date it had. */
+  interface Removed {
+    id: string;
+    state: BingoState;
+    mode: Mode;
+    updated: number | undefined;
+  }
+
+  const nameOf = (removed: Removed) => `“${removed.state.card.title || "Untitled card"}”`;
+
+  function offerDeletion(removed: Removed): void {
+    offerUndo(`Deleted ${nameOf(removed)}.`, () => bringBack(removed), true);
+  }
+
+  /**
+   * Puts a deleted card back in storage with the date it had, beside any other version saved meanwhile.
+   * It also opens, unless that would lose the card on screen.
+   */
+  function bringBack(removed: Removed): string | void {
+    if (!storage.missing(removed.id) && !storage.holds(removed.id, removed.state)) removed.id = newId();
+    if (isKept()) {
+      if (shared !== null) history.pushState(null, "", home);
+      mode = removed.mode;
+      open(removed.id, removed.state);
+      warn("");
+      save(removed.updated);
+      drawSaved();
+      return;
+    }
+    if (storage.save(removed.id, removed.state, removed.updated)) {
+      drawSaved();
+      warn(gone ? "" : NOT_SAVING);
+      return `${nameOf(removed)} is back in your cards.`;
+    }
+    offerDeletion(removed);
+    warn(`This browser can't save cards, so bringing back ${nameOf(removed)} would replace this card.`);
+    return "";
+  }
+
+  /** When another tab already deleted this card, anything stored under its name now is that tab's. */
   get("delete").addEventListener("click", () => {
-    const removed = { id, state, mode, blank: hasNothingToLose(), updated: unsaved ? Date.now() : storage.load(id)?.updated };
-    storage.remove(id);
+    const removed: Removed = { id, state, mode, updated: unsaved ? Date.now() : storage.load(id)?.updated };
+    const blank = hasNothingToLose();
+    if (!noticeGone()) storage.remove(id);
     warn("");
     openCurrent();
-    if (!removed.blank) {
-      offerUndo(`Deleted “${removed.state.card.title || "Untitled card"}”.`, () => {
-        if (shared !== null) history.pushState(null, "", home);
-        mode = removed.mode;
-        open(removed.id, removed.state);
-        save(removed.updated);
-        drawSaved();
-      }, true);
-    }
-    if (mode === "edit") focusText(cardTitle);
-    else squares[active].square.focus({ preventScroll: true });
+    if (!blank) offerDeletion(removed);
+    focusCard();
   });
 
   /** The shared card stays one step back in history, with its own marks. */
@@ -1146,9 +1197,11 @@ export function mountBingo(): void {
     history.pushState(null, "", home);
     mode = "edit";
     open(newId(), copy);
-    changed();
+    warn("");
+    save();
+    drawSaved();
     say("This copy is yours. The shared card hasn't changed.");
-    focusText(cardTitle);
+    focusCard();
   });
 
   /**
@@ -1171,7 +1224,7 @@ export function mountBingo(): void {
     }
     if (shared !== null) history.pushState(null, "", home);
     mode = "edit";
-    warn(saved ? "" : "This browser isn't saving your card. Copy a share link before you leave.");
+    warn(saved ? "" : NOT_SAVING);
     open(nextId, next);
     setUnsaved(!saved);
     drawSaved();

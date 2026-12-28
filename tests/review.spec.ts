@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import {
-  cardTitle, fillCard, openBingo, play, savedCard, savedTitles, shown, square, squareField, status, stubClipboard, stubFonts, titleField, typeIn, words,
+  addList, cardTitle, fillCard, ideas, openBingo, play, savedCard, savedTitles, shown, square, squareField, status, stubClipboard, stubFonts, titleField, typeIn, words,
 } from "./helpers";
 
 const alert = (page: Page) => page.locator("#bingo-alert");
@@ -16,6 +16,8 @@ async function pickFont(page: Page, name: string): Promise<void> {
   await page.getByRole("combobox", { name: "Font" }).fill(name);
   await page.getByRole("option", { name, exact: true }).click();
 }
+
+const link = `#card=1.${Buffer.from(JSON.stringify(["Link", 0, [...words, "Last"]])).toString("base64url")}`;
 
 test.describe("a card deleted in another tab", () => {
   /** Two tabs on "Shared work", with "Other" also stored. The second tab then deletes the open card. */
@@ -41,7 +43,7 @@ test.describe("a card deleted in another tab", () => {
       () => button(page, "New card").click(),
       () => button(page, "Duplicate this card").click(),
       () => savedCard(page, "Other").click(),
-      () => page.evaluate((hash) => { location.hash = hash; }, `#card=1.${Buffer.from(JSON.stringify(["Link", 0, [...words, "Last"]])).toString("base64url")}`),
+      () => page.evaluate((hash) => { location.hash = hash; }, link),
     ]) {
       await leave();
       await expect(alert(page)).toContainText("Keep it or delete it here first");
@@ -125,6 +127,157 @@ test.describe("a card deleted in another tab", () => {
     await expect(keep(page)).toBeVisible();
     expect(await storedTitles(page)).toEqual([]);
   });
+});
+
+test.describe("undoing a deletion", () => {
+  /** Deletes "Delete me" here, which opens "Keep me". The second tab then has "Keep me" open too. */
+  async function deleteHere(page: Page): Promise<Page> {
+    await openBingo(page);
+    await titleField(page).fill("Keep me");
+    await button(page, "New card").click();
+    await titleField(page).fill("Delete me");
+    await button(page, "Delete this card").click();
+    await expect(cardTitle(page)).toHaveText("Keep me");
+    const other = await page.context().newPage();
+    await openBingo(other);
+    return other;
+  }
+
+  test("leaves an open card that another tab deleted alone", async ({ page }) => {
+    const other = await deleteHere(page);
+    await button(other, "Delete this card").click();
+    await expect(keep(page)).toBeVisible();
+    await button(page, "Undo").click();
+    await expect(status(page)).toHaveText("“Delete me” is back in your cards.");
+    await expect(cardTitle(page)).toHaveText("Keep me");
+    await expect(alert(page)).toHaveText("This card was deleted in another tab.");
+    await expect(savedCard(page, "Keep me")).toContainText("Not saved");
+    expect(await storedTitles(page)).toEqual(["Delete me"]);
+    await keep(page).click();
+    expect(await storedTitles(page)).toEqual(["Delete me", "Keep me"]);
+  });
+
+  test("replaces nothing while storage is blocked, and works once it isn't", async ({ page }) => {
+    const other = await deleteHere(page);
+    await button(other, "Delete this card").click();
+    await expect(keep(page)).toBeVisible();
+    await page.evaluate(() => {
+      const { setItem } = Storage.prototype;
+      Object.assign(window, { unblock: () => { Storage.prototype.setItem = setItem; } });
+      Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+    });
+    await button(page, "Undo").click();
+    await expect(cardTitle(page)).toHaveText("Keep me");
+    await expect(alert(page)).toContainText("bringing back “Delete me” would replace this card");
+    await expect(button(page, "Undo")).toBeVisible();
+    await page.evaluate(() => (window as unknown as { unblock(): void }).unblock());
+    await button(page, "Undo").click();
+    await expect(cardTitle(page)).toHaveText("Keep me");
+    await expect(alert(page)).toHaveText("This card was deleted in another tab.");
+    expect(await storedTitles(page)).toEqual(["Delete me"]);
+  });
+
+  test("never replaces an unsaved copy of a shared card", async ({ page }) => {
+    await deleteHere(page);
+    await page.evaluate(() => {
+      const { setItem } = Storage.prototype;
+      Object.assign(window, { unblock: () => { Storage.prototype.setItem = setItem; } });
+      Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+    });
+    await page.evaluate((hash) => { location.hash = hash; }, link);
+    await button(page, "Make my own copy").click();
+    await expect(alert(page)).toContainText("isn't saving your card");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(cardTitle(page)).toHaveText("Link");
+    await expect(alert(page)).toContainText("bringing back “Delete me” would replace this card");
+    await page.evaluate(() => (window as unknown as { unblock(): void }).unblock());
+    await button(page, "Undo").click();
+    await expect(cardTitle(page)).toHaveText("Delete me");
+    await expect(alert(page)).toBeEmpty();
+    expect(await storedTitles(page)).toEqual(["Delete me", "Keep me", "Link"]);
+  });
+
+  test("doesn't touch a version another tab brought back", async ({ page }) => {
+    await openBingo(page);
+    await titleField(page).fill("Shared work");
+    const other = await page.context().newPage();
+    await openBingo(other);
+    await button(other, "Delete this card").click();
+    await expect(keep(page)).toBeVisible();
+    await titleField(page).fill("My version");
+    await button(other, "Undo").click();
+    await expect(cardTitle(other)).toHaveText("Shared work");
+    await button(page, "Delete this card").click();
+    expect(await storedTitles(page)).toEqual(["Shared work"]);
+    await button(page, "Undo").click();
+    await expect(cardTitle(page)).toHaveText("My version");
+    expect(await storedTitles(page)).toEqual(["My version", "Shared work"]);
+  });
+});
+
+test("the shortcut works right after actions that move the focus", async ({ page }) => {
+  await openBingo(page);
+  const back = () => page.keyboard.press("ControlOrMeta+z");
+  await titleField(page).fill("First");
+  await button(page, "New card").click();
+  await titleField(page).fill("Second");
+  await button(page, "Delete this card").click();
+  await back();
+  await expect(cardTitle(page)).toHaveText("Second");
+
+  for (const next of ["New card", "Duplicate this card"]) {
+    await button(page, "Delete this card").click();
+    await button(page, next).click();
+    await back();
+    await expect(cardTitle(page)).toHaveText("Second");
+  }
+
+  await button(page, "Delete this card").click();
+  await page.evaluate((hash) => { location.hash = hash; }, link);
+  await button(page, "Make my own copy").click();
+  await back();
+  await expect(cardTitle(page)).toHaveText("Second");
+
+  await addList(page, ["One idea"]);
+  await expect(ideas(page)).toHaveCount(1);
+  await back();
+  await expect(ideas(page)).toHaveCount(0);
+  await page.locator("#bingo-add").focus();
+  await addList(page, ["One", "Two"]);
+  await back();
+  await expect(ideas(page)).toHaveCount(0);
+
+  await addList(page, ["Kept", "Dropped"]);
+  await ideas(page).last().click();
+  await button(page, "Delete idea").click();
+  await expect(ideas(page)).toHaveCount(1);
+  await back();
+  await expect(ideas(page)).toHaveCount(2);
+
+  await stubFonts(page.context());
+  await pickFont(page, "Lobster");
+  await expect(status(page)).toHaveText("Font changed.");
+  await back();
+  await expect(page.getByRole("combobox", { name: "Font" })).toHaveValue("Source Serif and Newsreader");
+});
+
+test("a card found missing shows as not saved at once", async ({ page }) => {
+  await openBingo(page);
+  await titleField(page).fill("Work");
+  await page.evaluate(() => localStorage.clear());
+  await button(page, "New card").click();
+  await expect(keep(page)).toBeVisible();
+  await expect(savedCard(page, "Work")).toContainText("Not saved");
+});
+
+test("MCP looks like the other outlined buttons", async ({ page }) => {
+  await openBingo(page);
+  const look = (name: string) => button(page, name).evaluate((element) => {
+    const { borderTopWidth, borderTopColor, color, textTransform, fontWeight } = getComputedStyle(element);
+    const { width, height } = element.getBoundingClientRect();
+    return { borderTopWidth, borderTopColor, color, textTransform, fontWeight, width, height };
+  });
+  expect(await look("MCP")).toEqual(await look("Copy share link"));
 });
 
 test("an untitled card has a real heading while playing and when shared", async ({ page }) => {

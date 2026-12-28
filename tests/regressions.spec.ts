@@ -142,7 +142,7 @@ test("deleting while playing leaves a usable card and keeps focus on the page", 
   await page.getByRole("button", { name: "Delete this card" }).click();
   await expect(cardTitle(page)).toBeEmpty();
   await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(titleField(page)).toBeFocused();
+  await expect(square(page, 1)).toBeFocused();
 });
 
 test("the selection and focus rings stand out on marked and unmarked squares", async ({ page }) => {
