@@ -75,7 +75,7 @@ codex mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExper
 pi mcp add bingo-browser -- npx -y chrome-devtools-mcp@latest --categoryExperimentalWebmcp --chromeArg=--enable-features=WebMCP
 ```
 
-The Claude Code command has been tried against the live page. The Codex and Pi ones have not.
+All three commands have been tried against the live page.
 
 Then start a new session and ask: "Open https://robertroskam.com/bingo/ and use the page's tool to make a bingo card about office life." Your assistant opens a separate Chrome window and can see anything in it. The card is saved only in that window, so share or download it from there. The MCP button on the page shows the same steps.
 
